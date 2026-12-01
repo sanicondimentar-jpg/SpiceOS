@@ -5,6 +5,8 @@ export interface ExecutiveKpis {
   revenue_mtd: number;
   revenue_prev_mtd: number;
   margin_mtd: number;
+  /** Líneas vendidas en el mes con costo 0: inflan el margen hasta que se carga el costo del producto. */
+  no_cost_lines_mtd: number;
   orders_mtd: number;
   active_customers_90d: number;
   inactive_customers_60d: number;
@@ -27,6 +29,8 @@ export class ExecutiveService {
           (SELECT coalesce(sum(total),0) FROM sales_orders WHERE status NOT IN ('DRAFT','CANCELLED')
              AND created_at >= date_trunc('month', now()) - interval '1 month' AND created_at < now() - interval '1 month')::float AS revenue_prev_mtd,
           (SELECT coalesce(sum(margin_total),0) FROM sales_orders WHERE status NOT IN ('DRAFT','CANCELLED') AND created_at >= date_trunc('month', now()))::float AS margin_mtd,
+          (SELECT count(*) FROM sales_order_lines l JOIN sales_orders o ON o.id = l.order_id
+             WHERE o.status NOT IN ('DRAFT','CANCELLED') AND o.created_at >= date_trunc('month', now()) AND l.unit_cost <= 0)::int AS no_cost_lines_mtd,
           (SELECT count(*) FROM sales_orders WHERE status NOT IN ('DRAFT','CANCELLED') AND created_at >= date_trunc('month', now()))::int AS orders_mtd,
           (SELECT count(*) FROM customers WHERE last_order_at > now() - interval '90 days')::int AS active_customers_90d,
           (SELECT count(*) FROM customers WHERE status = 'ACTIVE' AND last_order_at < now() - interval '60 days')::int AS inactive_customers_60d,

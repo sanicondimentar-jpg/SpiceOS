@@ -18,6 +18,7 @@ export interface ExecutiveKpis {
   revenue_mtd: number;
   revenue_prev_mtd: number;
   margin_mtd: number;
+  no_cost_lines_mtd: number;
   orders_mtd: number;
   active_customers_90d: number;
   inactive_customers_60d: number;
