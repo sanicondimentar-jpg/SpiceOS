@@ -7,7 +7,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { money, number } from '@/lib/utils';
 import { OrderBoard } from '@/components/orders/order-board';
 import { PendingTasks } from '@/components/tasks/pending-tasks';
-import { useExecutiveKpis, useMe, useRevenueByMonth } from '@/lib/hooks';
+import { useExecutiveKpis, useMe, useRevenueByMonth, type ExecutiveKpis } from '@/lib/hooks';
 
 export default function DashboardPage() {
   const { data: me } = useMe();
@@ -33,7 +33,7 @@ export default function DashboardPage() {
         <Kpi loading={isLoading} icon={TrendingUp} title="Facturación del mes" value={money(k?.revenue_mtd)}
           note={delta === null ? 'sin mes anterior' : `${delta >= 0 ? '+' : ''}${delta.toFixed(1)}% vs. mismo período`} tone={delta !== null && delta < 0 ? 'bad' : 'good'} />
         <Kpi loading={isLoading} icon={TrendingUp} title="Margen bruto del mes" value={money(k?.margin_mtd)}
-          note={k && k.revenue_mtd > 0 ? `${((k.margin_mtd / k.revenue_mtd) * 100).toFixed(1)}% sobre ventas` : '—'} />
+          note={marginNote(k)} tone={k && k.no_cost_lines_mtd > 0 ? 'warn' : undefined} />
         <Kpi loading={isLoading} icon={Wallet} title="Deuda vencida" value={money(k?.overdue_total)} note="cuentas corrientes" tone={k && k.overdue_total > 0 ? 'bad' : undefined} />
         <Kpi loading={isLoading} icon={Users} title="Clientes activos (90 días)" value={number(k?.active_customers_90d)}
           note={`${number(k?.inactive_customers_60d)} sin comprar hace +60 días`} tone={k && k.inactive_customers_60d > 0 ? 'warn' : undefined} />
@@ -72,6 +72,19 @@ export default function DashboardPage() {
       </div>
     </div>
   );
+}
+
+/**
+ * Margen sobre ventas (como lo mide SpiceOS) y sobre costo (el recargo que usa la planilla de precios),
+ * más un aviso si hay líneas vendidas sin costo cargado.
+ */
+function marginNote(k: ExecutiveKpis | undefined): string {
+  if (!k || k.revenue_mtd <= 0) return '—';
+  const cost = k.revenue_mtd - k.margin_mtd;
+  const parts = [`${((k.margin_mtd / k.revenue_mtd) * 100).toFixed(1)}% sobre ventas`];
+  if (cost > 0) parts.push(`${((k.margin_mtd / cost) * 100).toFixed(1)}% sobre costo`);
+  if (k.no_cost_lines_mtd > 0) parts.push(`${k.no_cost_lines_mtd} ${k.no_cost_lines_mtd === 1 ? 'línea' : 'líneas'} sin costo`);
+  return parts.join(' · ');
 }
 
 function Kpi(props: { loading: boolean; icon: React.ElementType; title: string; value: string; note: string; tone?: 'good' | 'bad' | 'warn' }) {
