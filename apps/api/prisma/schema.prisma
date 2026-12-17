@@ -687,6 +687,9 @@ model ProductVariant {
   minStock     Decimal  @default(0) @map("min_stock") @db.Decimal(18, 3)
   reorderPoint Decimal  @default(0) @map("reorder_point") @db.Decimal(18, 3)
   isActive     Boolean  @default(true) @map("is_active")
+  // Presentaciones que son la misma mercadería con otro nombre (ej. pimentón Flor Selecto y
+  // Seleccionado a granel): si a un pedido le falta una, el sistema pasa stock de la otra.
+  stockGroup   String?  @map("stock_group")
   createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz
   updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz
 
@@ -705,6 +708,7 @@ model ProductVariant {
   inKits          KitComponent[]      @relation("KitComponentVariant")
 
   @@unique([tenantId, sku])
+  @@index([tenantId, stockGroup])
   @@map("product_variants")
 }
 

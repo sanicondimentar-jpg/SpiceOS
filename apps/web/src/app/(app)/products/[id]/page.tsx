@@ -37,12 +37,13 @@ export default function ProductPage({ params }: { params: Promise<{ id: string }
 
       <Card className="overflow-x-auto">
         <CardHeader><CardTitle>Presentaciones y precios</CardTitle></CardHeader>
-        <table className="w-full min-w-[760px] text-sm">
+        <table className="w-full min-w-[900px] text-sm">
           <thead className="border-y text-left text-xs text-muted-foreground">
             <tr>
               <th className="px-4 py-2 font-medium">Presentación</th>
               <th className="px-4 py-2 font-medium">SKU</th>
               <th className="px-4 py-2 text-right font-medium">Peso</th>
+              <th className="px-4 py-2 font-medium" title="Misma mercadería con otro nombre: si a un pedido le falta una, el sistema pasa stock de la otra">Comparte stock con</th>
               {canSeeCost && <th className="px-4 py-2 text-right font-medium">Costo</th>}
               <th className="px-4 py-2 font-medium">Precios por lista</th>
               {canWrite && <th className="px-4 py-2"><span className="sr-only">Estado</span></th>}
@@ -54,6 +55,7 @@ export default function ProductPage({ params }: { params: Promise<{ id: string }
                 <td className={`px-4 py-3 ${v.isActive ? '' : 'text-muted-foreground'}`}>{v.name}{!v.isActive && <Badge className="ml-2">dada de baja</Badge>}</td>
                 <td className="px-4 py-3 font-mono text-xs">{v.sku}</td>
                 <td className="px-4 py-3 text-right tabular-nums">{v.netWeightKg == null ? 'por unidad' : `${number(v.netWeightKg)} kg`}</td>
+                <td className="px-4 py-3"><SharedStockCell variant={v} canWrite={canWrite} /></td>
                 {canSeeCost && <td className="px-4 py-3 text-right"><CostCell variant={v} canWrite={canWrite} /></td>}
                 <td className="px-4 py-3">
                   {v.prices?.length ? (
@@ -107,6 +109,59 @@ function VariantStatusButton({ variant }: { variant: VariantRow }) {
     >
       {variant.isActive ? 'Dar de baja' : 'Reactivar'}
     </Button>
+  );
+}
+
+/** Presentaciones que son la misma mercadería: si a un pedido le falta una, se pasa stock de la otra. */
+function SharedStockCell({ variant, canWrite }: { variant: VariantRow; canWrite: boolean }) {
+  const [editing, setEditing] = useState(false);
+  const [sku, setSku] = useState('');
+  const update = useUpdateVariant();
+  const mates = variant.sharesStockWith ?? [];
+  if (editing) {
+    const save = async () => {
+      if (!sku.trim()) return;
+      await update.mutateAsync({ variantId: variant.id, shareStockWith: sku.trim() });
+      setSku('');
+      setEditing(false);
+    };
+    return (
+      <div className="space-y-1">
+        <div className="flex items-center gap-2">
+          <Input aria-label={`SKU que comparte stock con ${variant.sku}`} placeholder="SKU" className="h-8 w-24" value={sku} onChange={(e) => setSku(e.target.value)} autoFocus />
+          <Button size="sm" onClick={save} disabled={update.isPending || !sku.trim()}>Guardar</Button>
+          <Button size="sm" variant="ghost" onClick={() => { update.reset(); setEditing(false); }}>Cancelar</Button>
+        </div>
+        {update.error && <p className="text-xs text-destructive">{update.error.message}</p>}
+      </div>
+    );
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      {mates.length ? (
+        <ul className="space-y-1">
+          {mates.map((m) => (
+            <li key={m.sku}>
+              <Link className="hover:underline" href={`/products/${m.productId}`}>{m.description}</Link>{' '}
+              <span className="font-mono text-xs text-muted-foreground">{m.sku}</span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <span className="text-muted-foreground">—</span>
+      )}
+      {canWrite && <Button variant="ghost" size="sm" onClick={() => setEditing(true)}>{mates.length ? 'Sumar' : 'Elegir'}</Button>}
+      {canWrite && mates.length > 0 && (
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={update.isPending}
+          onClick={() => window.confirm(`¿${variant.sku} deja de compartir stock?`) && update.mutate({ variantId: variant.id, shareStockWith: null })}
+        >
+          Quitar
+        </Button>
+      )}
+    </div>
   );
 }
 

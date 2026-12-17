@@ -50,10 +50,11 @@ export class ReceiptReaderService {
     return this.uow.read(async (tx) => {
       const rows = await tx.productVariant.findMany({
         where: { isActive: true },
-        select: { id: true, sku: true, name: true, currentCost: true, product: { select: { name: true } } },
+        select: { id: true, sku: true, name: true, currentCost: true, stockGroup: true, product: { select: { name: true } } },
         orderBy: [{ product: { name: 'asc' } }, { sku: 'asc' }],
       });
-      return rows.map((v) => ({ id: v.id, sku: v.sku, product: v.product.name, presentation: v.name, cost: Number(v.currentCost) || null }));
+      const mates = (v: (typeof rows)[number]) => (v.stockGroup ? rows.filter((o) => o.stockGroup === v.stockGroup && o.id !== v.id).map((o) => o.sku) : []);
+      return rows.map((v) => ({ id: v.id, sku: v.sku, product: v.product.name, presentation: v.name, cost: Number(v.currentCost) || null, sameAs: mates(v) }));
     });
   }
 }
