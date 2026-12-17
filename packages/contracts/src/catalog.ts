@@ -20,6 +20,8 @@ export type VariantInput = z.infer<typeof variantSchema>;
 
 export const updateVariantSchema = variantSchema.omit({ sku: true, cost: true }).partial().extend({
   isActive: z.boolean().optional(),
+  // SKU de otra presentación que es la misma mercadería (comparten stock); null la saca de su grupo.
+  shareStockWith: z.string().trim().min(1).max(40).nullable().optional(),
 });
 export type UpdateVariantInput = z.infer<typeof updateVariantSchema>;
 

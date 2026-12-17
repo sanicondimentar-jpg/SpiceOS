@@ -28,6 +28,8 @@ export interface VariantRow {
   listPrice?: number | null;
   marginPct?: number | null;
   prices?: { priceListId: string; priceList: string; minQuantity: number; price: number; marginPct?: number | null }[];
+  /** Misma mercadería con otro nombre: comparten stock (solo en el detalle del producto). */
+  sharesStockWith?: { sku: string; productId: string; description: string }[];
 }
 
 export interface ProductRow {

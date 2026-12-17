@@ -228,6 +228,36 @@ export class InventoryService {
     return opened;
   }
 
+  /**
+   * A un pedido le faltan `units` de una presentación que comparte stock con otras (misma mercadería,
+   * otro nombre): pasa unidades de las iguales, primero la que más tiene. Los movimientos quedan
+   * ligados al pedido. Devuelve lo que pasó (vacío si las otras tampoco tenían).
+   */
+  async shareStockForOrder(tx: Tx, scope: UowScope, input: { warehouseId: string; variantId: string; units: number; order: { id: string; number: string } }) {
+    const sources = (await this.ledger.sharedStockSources(tx, input.warehouseId, [input.variantId])).get(input.variantId) ?? [];
+    const plan = pickPacks(Math.ceil(input.units - 1e-9), sources);
+    if (!plan.length) return [];
+    const variants = await this.variantsById(tx, [input.variantId, ...plan.map((p) => p.variantId)]);
+    const to = variants.get(input.variantId)!;
+    const moved: { variantId: string; sku: string; units: number }[] = [];
+    for (const p of plan) {
+      await this.openPacks(tx, {
+        warehouseId: input.warehouseId,
+        from: variants.get(p.variantId)!,
+        to,
+        packs: p.packs,
+        unitsPerPack: 1,
+        referenceType: 'sales_order',
+        referenceId: input.order.id,
+        sellableOnly: true,
+        reason: `Pase de ${p.packs} × ${p.sku} a ${to.sku} (misma mercadería) para el pedido ${input.order.number}`,
+      });
+      moved.push({ variantId: p.variantId, sku: p.sku, units: p.packs });
+    }
+    scope.auditLog({ action: 'stock.shared_transfer', entityType: 'order', entityId: input.order.id, after: { to: to.sku, moved } });
+    return moved;
+  }
+
   /** Saca `packs` cajas por FEFO y entran los sueltos con el mismo lote. Devuelve cuántos lotes tocó. */
   private async openPacks(
     tx: Tx,
@@ -242,6 +272,8 @@ export class InventoryService {
       reasonSuffix?: string;
       /** Solo lotes que se pueden vender (aprobados y sin vencer). */
       sellableOnly?: boolean;
+      /** Motivo del movimiento; por defecto, "Apertura de …". */
+      reason?: string;
     },
   ) {
     const { from, to } = input;
@@ -258,10 +290,10 @@ export class InventoryService {
     );
     if (!plan) {
       const available = balances.reduce((s, b) => s + Math.max(b.available, 0), 0);
-      throw new BusinessRuleError(`Hay ${available} cajas ${from.sku} disponibles y se quieren abrir ${input.packs}`);
+      throw new BusinessRuleError(`Hay ${available} unidades de ${from.sku} disponibles y se quieren pasar ${input.packs}`);
     }
     const unitCost = Math.round((from.cost / input.unitsPerPack) * 10000) / 10000;
-    const reason = `Apertura de ${input.packs} × ${from.sku} en ${to.sku} (${input.unitsPerPack} por caja)${input.reasonSuffix ?? ''}`;
+    const reason = input.reason ?? `Apertura de ${input.packs} × ${from.sku} en ${to.sku} (${input.unitsPerPack} por caja)${input.reasonSuffix ?? ''}`;
     const ref = { referenceType: input.referenceType, referenceId: input.referenceId, reason };
     for (const part of plan) {
       const source = balances.find((b) => b.id === part.stockItemId)!;

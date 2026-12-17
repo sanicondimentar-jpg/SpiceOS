@@ -266,7 +266,8 @@ export class OrdersService {
 
   /**
    * Reserva `quantity` de una presentación para la línea. Si es un suelto y no alcanza, abre cajas
-   * (la que más stock tenga) y reserva lo que salió. Devuelve lo que igual faltó.
+   * (la que más stock tenga) y reserva lo que salió. Si comparte stock con otra presentación, pasa de
+   * esa. Devuelve lo que igual faltó.
    */
   private async reserveOpeningPacks(
     tx: Tx,
@@ -287,6 +288,15 @@ export class OrdersService {
         const second = await this.inventory.reserveUpTo(tx, order.warehouseId, part.variantId, missing);
         allocations = [...allocations, ...second.allocations];
         missing = second.missing;
+      }
+    }
+    if (missing > 0) {
+      // Misma mercadería con otro nombre (ej. pimentón a granel): se pasa stock de la otra presentación.
+      const moved = await this.stock.shareStockForOrder(tx, scope, { warehouseId: order.warehouseId, variantId: part.variantId, units: missing, order });
+      if (moved.length) {
+        const third = await this.inventory.reserveUpTo(tx, order.warehouseId, part.variantId, missing);
+        allocations = [...allocations, ...third.allocations];
+        missing = third.missing;
       }
     }
     if (allocations.length) {

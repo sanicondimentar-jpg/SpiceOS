@@ -181,7 +181,10 @@ export class InventoryFacade {
     const base = await this.stockAvailable(tx, warehouseId, ids);
     // Un suelto también cuenta los que salen de abrir cajas (el sistema las abre solo al confirmar).
     const sources = await this.packSources(tx, warehouseId, ids);
+    // Y una presentación que comparte stock cuenta lo de sus iguales (el sistema lo pasa solo al confirmar).
+    const shared = await this.sharedStockSources(tx, warehouseId, ids);
     for (const [unitId, list] of sources) base.set(unitId, (base.get(unitId) ?? 0) + openableUnits(list));
+    for (const [id, list] of shared) base.set(id, (base.get(id) ?? 0) + list.reduce((s, x) => s + Math.max(x.available, 0), 0));
     for (const [kitId, comps] of kits) base.set(kitId, kitAvailable(comps, base));
     return base;
   }
@@ -210,6 +213,32 @@ export class InventoryFacade {
         if (perPack) list.push({ variantId: p.id, sku: p.sku, perPack, available: stock.get(p.id) ?? 0 });
       }
       if (list.length) out.set(u.id, list);
+    }
+    return out;
+  }
+
+  /**
+   * Otras presentaciones del mismo grupo de stock (misma mercadería con otro nombre), con su disponible.
+   * Se pasan 1 a 1: una bolsa de una es una bolsa de la otra. Las que no tienen grupo no aparecen.
+   */
+  async sharedStockSources(tx: Tx, warehouseId: string, variantIds: string[]): Promise<Map<string, PackSource[]>> {
+    const out = new Map<string, PackSource[]>();
+    if (!variantIds.length) return out;
+    const grouped = await tx.productVariant.findMany({
+      where: { id: { in: [...new Set(variantIds)] }, stockGroup: { not: null } },
+      select: { id: true, stockGroup: true },
+    });
+    if (!grouped.length) return out;
+    const mates = await tx.productVariant.findMany({
+      where: { stockGroup: { in: [...new Set(grouped.map((g) => g.stockGroup!))] }, isActive: true, kitComponents: { none: {} } },
+      select: { id: true, sku: true, stockGroup: true },
+    });
+    const stock = await this.stockAvailable(tx, warehouseId, mates.map((m) => m.id));
+    for (const g of grouped) {
+      const list = mates
+        .filter((m) => m.stockGroup === g.stockGroup && m.id !== g.id)
+        .map((m) => ({ variantId: m.id, sku: m.sku, perPack: 1, available: stock.get(m.id) ?? 0 }));
+      if (list.length) out.set(g.id, list);
     }
     return out;
   }

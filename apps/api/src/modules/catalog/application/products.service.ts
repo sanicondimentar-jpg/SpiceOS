@@ -19,7 +19,7 @@ import { changePct, marginPct, slugify } from '../domain/pricing';
 
 const variantSelect = {
   id: true, sku: true, gtin: true, name: true, unit: true, netWeightKg: true, currentCost: true,
-  minMarginPct: true, minStock: true, reorderPoint: true, isActive: true,
+  minMarginPct: true, minStock: true, reorderPoint: true, isActive: true, stockGroup: true,
 } satisfies Prisma.ProductVariantSelect;
 type VariantRow = Prisma.ProductVariantGetPayload<{ select: typeof variantSelect }>;
 
@@ -99,10 +99,21 @@ export class ProductsService {
       });
       if (!product) throw new NotFoundError('Producto', id);
       const canSeeCost = this.canSeeCost();
+      const groups = [...new Set(product.variants.flatMap((v) => (v.stockGroup ? [v.stockGroup] : [])))];
+      const mates = groups.length
+        ? await tx.productVariant.findMany({
+            where: { stockGroup: { in: groups } },
+            select: { id: true, sku: true, name: true, stockGroup: true, product: { select: { id: true, name: true } } },
+            orderBy: { sku: 'asc' },
+          })
+        : [];
       return {
         ...product,
         variants: product.variants.map((v) => ({
           ...this.presentVariant(v),
+          sharesStockWith: mates
+            .filter((m) => v.stockGroup && m.stockGroup === v.stockGroup && m.id !== v.id)
+            .map((m) => ({ sku: m.sku, productId: m.product.id, description: `${m.product.name} ${m.name}` })),
           prices: v.priceListItems.map((i) => ({
             priceListId: i.priceList.id,
             priceList: i.priceList.name,
@@ -158,10 +169,38 @@ export class ProductsService {
     return this.uow.run(async (tx, scope) => {
       const before = await tx.productVariant.findFirst({ where: { id: variantId } });
       if (!before) throw new NotFoundError('Presentación', variantId);
-      const after = await tx.productVariant.update({ where: { id: variantId }, data: input });
+      const { shareStockWith, ...data } = input;
+      if (shareStockWith !== undefined) await this.setStockGroup(tx, before, shareStockWith);
+      const after = await tx.productVariant.update({ where: { id: variantId }, data });
       scope.emit(new DomainEvent('product.updated', 'product', before.productId, { productId: before.productId, variantId, changes: Object.keys(input) }));
       scope.auditLog({ action: 'variant.update', entityType: 'product_variant', entityId: variantId, before, after });
       return { id: variantId };
+    });
+  }
+
+  /**
+   * Junta la presentación con la del SKU indicado (misma mercadería, stock compartido), o la saca de su grupo con null.
+   * Si alguna ya estaba en un grupo, la otra se suma a ese grupo.
+   */
+  private async setStockGroup(tx: Tx, variant: { id: string; sku: string; unit: string; netWeightKg: Prisma.Decimal | null; stockGroup: string | null }, sku: string | null) {
+    if (sku === null) {
+      await tx.productVariant.update({ where: { id: variant.id }, data: { stockGroup: null } });
+      if (variant.stockGroup) {
+        // Si en el grupo queda una sola presentación, ya no comparte con nadie.
+        const left = await tx.productVariant.findMany({ where: { stockGroup: variant.stockGroup }, select: { id: true } });
+        if (left.length === 1) await tx.productVariant.update({ where: { id: left[0].id }, data: { stockGroup: null } });
+      }
+      return;
+    }
+    const other = await tx.productVariant.findFirst({ where: { sku: sku.toUpperCase() }, select: { id: true, sku: true, unit: true, netWeightKg: true, stockGroup: true } });
+    if (!other) throw new NotFoundError('Presentación', sku);
+    if (other.id === variant.id) throw new BusinessRuleError('Elegí otra presentación: no puede compartir stock consigo misma');
+    const sameSize = other.unit === variant.unit && Number(other.netWeightKg ?? 0) === Number(variant.netWeightKg ?? 0);
+    if (!sameSize) throw new BusinessRuleError(`${variant.sku} y ${other.sku} no tienen el mismo tamaño: solo comparten stock presentaciones iguales`);
+    const group = other.stockGroup ?? variant.stockGroup ?? `GRUPO-${[variant.sku, other.sku].sort().join('-')}`;
+    await tx.productVariant.updateMany({
+      where: { OR: [{ id: { in: [variant.id, other.id] } }, ...(variant.stockGroup ? [{ stockGroup: variant.stockGroup }] : [])] },
+      data: { stockGroup: group },
     });
   }
 
