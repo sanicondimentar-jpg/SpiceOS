@@ -1,8 +1,10 @@
 import PdfPrinter from 'pdfmake';
 import type { Content, TableCell, TDocumentDefinitions } from 'pdfmake/interfaces';
+import { BRAND_LOGO_RATIO, BRAND_LOGO_SVG } from './brand-logo';
 
 /**
- * Lista de precios en PDF con la identidad de la web Sabor a Casa (saboracasa.com.ar).
+ * Lista de precios en PDF con la identidad del Manual de Marca de Sabor a Casa (edición 02, dic 2026):
+ * logo principal sobre blanco, papel crema, bordó y dorado, DM Serif Display, Work Sans y Montserrat.
  * Funciones puras: reciben las filas ya leídas de la base y devuelven la definición de pdfmake.
  * Nunca reciben costos ni márgenes.
  */
@@ -15,15 +17,15 @@ export const BRAND = {
   conditions: ['Forma de pago: a convenir', 'Zona de cobertura: GBA Norte y alrededores', 'Pedido mínimo $50.000', 'Precios sujetos a cambio sin previo aviso'],
 };
 
+/** Paleta del manual de marca (dic 2026). Los colores viejos (#58070b, #c69850) ya no se usan. */
 const COLORS = {
-  bordo: '#731515',
-  bordoDark: '#590709',
-  gold: '#C6974E',
-  cream: '#FAF6EC',
-  creamDeep: '#F0E5CF',
-  text: '#251C16',
-  muted: '#6B5E52',
-  border: '#E3D5BC',
+  bordo: '#711518', // Bordó Hogar
+  gold: '#B98C54', // Dorado Hoja
+  cream: '#F4ECDD', // Papel Crema
+  white: '#FFFFFF',
+  text: '#2B201D', // Negro Tostado
+  muted: '#6E5F55',
+  border: '#E2D5BE',
 };
 
 export interface PriceRow {
@@ -152,136 +154,125 @@ export function isoDateAr(date: Date): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' }).format(date);
 }
 
-/** El logo de la web: casita con chimenea y humo, dorada, sobre círculo bordó con borde dorado. */
-function logoSvg(size: number): string {
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 60 60">
-  <circle cx="30" cy="30" r="28" fill="${COLORS.bordoDark}" stroke="${COLORS.gold}" stroke-width="2.4"/>
-  <g transform="translate(12 11) scale(0.75)" fill="none" stroke="${COLORS.gold}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
-    <ellipse cx="35" cy="9" rx="2.4" ry="1.7" fill="${COLORS.gold}" stroke="none" fill-opacity="0.5"/>
-    <ellipse cx="37" cy="6" rx="3" ry="2.1" fill="${COLORS.gold}" stroke="none" fill-opacity="0.32"/>
-    <ellipse cx="34.5" cy="3.5" rx="3.4" ry="2.4" fill="${COLORS.gold}" stroke="none" fill-opacity="0.18"/>
-    <path d="M34 16.5V11h4v9"/>
-    <path d="M6 25 24 11l18 14"/>
-    <path d="M11 23.5V41h26V23.5"/>
-    <path d="M20 41v-9h8v9"/>
-  </g>
-</svg>`;
-}
-
 const chunk = <T>(items: T[], size: number): T[][] =>
   Array.from({ length: Math.ceil(items.length / size) }, (_, i) => items.slice(i * size, i * size + size));
 
 const PAGE_WIDTH = 595.28; // A4 en puntos
+const PAGE_HEIGHT = 841.89;
 const MARGIN_X = 36;
-const HEADER_HEIGHT = 92;
+const HEADER_HEIGHT = 104;
+const LOGO_WIDTH = 150; // El manual pide al menos 30 mm (85 pt).
+
+/** Rótulos del manual: Montserrat en mayúsculas y espaciada. */
+const label = (text: string, extra: Record<string, unknown> = {}): Content => ({ text: text.toUpperCase(), font: 'Montserrat', bold: true, characterSpacing: 1.2, ...extra }) as Content;
 
 export function buildPriceListDoc(sections: PdfSection[], date: Date): TDocumentDefinitions {
   const content: Content[] = [];
   // pdfmake modifica las celdas al dibujarlas: cada tabla necesita su propia fila de títulos.
-  const headerRow = (): TableCell[] => ['Código', 'Producto', 'Presentación', 'Unid. por caja', 'Precio por caja', 'Precio por unidad'].map((t, i) => ({
-    text: t,
-    style: 'th',
-    alignment: i >= 3 ? 'right' : 'left',
-  }));
+  const headerRow = (): TableCell[] =>
+    ['Código', 'Producto', 'Presentación', 'Unid./caja', 'Precio caja', 'Precio unid.'].map(
+      (t, i) => label(t, { fontSize: 6.3, color: COLORS.cream, characterSpacing: 0.8, alignment: i >= 3 ? 'right' : 'left' }) as TableCell,
+    );
 
   for (const s of sections) {
     content.push({
       stack: [
         { text: s.title, style: 'section' },
-        { canvas: [{ type: 'line', x1: 0, y1: 0, x2: 60, y2: 0, lineWidth: 2, lineColor: COLORS.gold }], margin: [0, 2, 0, 6] },
+        { canvas: [{ type: 'line', x1: 0, y1: 0, x2: 48, y2: 0, lineWidth: 1.5, lineColor: COLORS.gold }], margin: [0, 3, 0, 7] },
       ],
       unbreakable: true,
-      margin: [0, 12, 0, 0],
+      margin: [0, 14, 0, 0],
     });
     content.push({
       table: {
         headerRows: 1,
         dontBreakRows: true,
-        widths: [44, '*', 104, 50, 62, 62],
+        widths: [42, '*', 104, 52, 62, 62],
         body: [
           headerRow(),
           ...s.lines.map((l): TableCell[] => [
-            { text: l.sku, color: COLORS.muted },
+            { text: l.sku, color: COLORS.muted, fontSize: 7.8 },
             { text: l.product, bold: true },
             l.presentation,
             { text: l.unitsPerBox ? String(l.unitsPerBox) : '', alignment: 'right' },
-            { text: l.boxPrice !== null ? money(l.boxPrice) : '', alignment: 'right', bold: true },
-            { text: money(l.unitPrice), alignment: 'right', bold: l.boxPrice === null },
+            // Precios en Work Sans 500, como pide el manual.
+            { text: l.boxPrice !== null ? money(l.boxPrice) : '', alignment: 'right', font: 'WorkSansMedium' },
+            { text: money(l.unitPrice), alignment: 'right', font: 'WorkSansMedium', bold: l.boxPrice === null },
           ]),
         ],
       },
       layout: {
-        fillColor: (row: number) => (row === 0 ? COLORS.bordo : row % 2 === 0 ? COLORS.cream : null),
-        hLineWidth: (i: number, node: { table: { body: unknown[] } }) => (i === 0 || i === 1 || i === node.table.body.length ? 0 : 0.5),
+        fillColor: (row: number) => (row === 0 ? COLORS.bordo : row % 2 === 0 ? COLORS.cream : COLORS.white),
+        hLineWidth: (i: number, node: { table: { body: unknown[] } }) => (i === 0 || i === 1 || i === node.table.body.length ? 0 : 0.4),
         vLineWidth: () => 0,
         hLineColor: () => COLORS.border,
-        paddingTop: () => 4,
-        paddingBottom: () => 4,
-        paddingLeft: () => 5,
-        paddingRight: () => 5,
+        paddingTop: (i: number) => (i === 0 ? 5 : 3.6),
+        paddingBottom: (i: number) => (i === 0 ? 5 : 3.6),
+        paddingLeft: () => 6,
+        paddingRight: () => 6,
       },
     });
   }
 
+  const logoHeight = LOGO_WIDTH * BRAND_LOGO_RATIO;
   return {
     pageSize: 'A4',
     pageOrientation: 'portrait',
-    pageMargins: [MARGIN_X, HEADER_HEIGHT + 14, MARGIN_X, 62],
+    pageMargins: [MARGIN_X, HEADER_HEIGHT + 8, MARGIN_X, 72],
     info: { title: `Lista de precios mayorista - ${BRAND.name}`, author: BRAND.name, subject: `Precios vigentes al ${formatDate(date)}` },
-    defaultStyle: { font: 'Helvetica', fontSize: 8.5, color: COLORS.text },
+    defaultStyle: { font: 'WorkSans', fontSize: 8.4, color: COLORS.text, lineHeight: 1.05 },
     styles: {
-      th: { bold: true, color: COLORS.cream, fontSize: 8 },
-      section: { font: 'Times', bold: true, fontSize: 14, color: COLORS.bordo },
+      section: { font: 'DMSerifDisplay', fontSize: 15, color: COLORS.bordo },
     },
+    // Página en papel crema; la franja del logo en blanco, porque el logo a color vive sobre blanco.
+    background: () => ({
+      canvas: [
+        { type: 'rect', x: 0, y: 0, w: PAGE_WIDTH, h: PAGE_HEIGHT, color: COLORS.cream },
+        { type: 'rect', x: 0, y: 0, w: PAGE_WIDTH, h: HEADER_HEIGHT, color: COLORS.white },
+      ],
+    }),
     header: () => ({
       stack: [
-        { canvas: [
-          { type: 'rect', x: 0, y: 0, w: PAGE_WIDTH, h: HEADER_HEIGHT, color: COLORS.bordo },
-          { type: 'line', x1: 0, y1: HEADER_HEIGHT, x2: PAGE_WIDTH, y2: HEADER_HEIGHT, lineWidth: 3, lineColor: COLORS.gold },
-        ] },
-        { svg: logoSvg(58), absolutePosition: { x: MARGIN_X, y: (HEADER_HEIGHT - 58) / 2 } },
+        { svg: BRAND_LOGO_SVG, width: LOGO_WIDTH, height: logoHeight, absolutePosition: { x: MARGIN_X - 6, y: (HEADER_HEIGHT - logoHeight) / 2 } },
         {
-          absolutePosition: { x: MARGIN_X + 72, y: 22 },
-          stack: [
-            { text: BRAND.name, font: 'Times', bold: true, fontSize: 26, color: COLORS.gold },
-            { text: 'Lista de precios mayorista', font: 'Times', italics: true, fontSize: 13, color: COLORS.cream, margin: [0, 2, 0, 0] },
-          ],
-        },
-        {
-          absolutePosition: { x: PAGE_WIDTH - MARGIN_X - 200, y: 32 },
+          absolutePosition: { x: PAGE_WIDTH - MARGIN_X - 260, y: 30 },
           layout: 'noBorders',
           table: {
-            widths: [200],
+            widths: [260],
             body: [
               [
                 {
                   stack: [
-                    { text: 'PRECIOS SIN IVA', bold: true, fontSize: 11, color: COLORS.gold, alignment: 'right', characterSpacing: 1 },
-                    { text: `Vigentes al ${formatDate(date)}`, fontSize: 9.5, color: COLORS.cream, alignment: 'right', margin: [0, 4, 0, 0] },
+                    { text: 'Lista de precios mayorista', font: 'DMSerifDisplay', fontSize: 21, color: COLORS.bordo, alignment: 'right' },
+                    label(`Precios sin IVA  ·  Vigentes al ${formatDate(date)}`, { fontSize: 7, color: COLORS.text, alignment: 'right', margin: [0, 5, 0, 0] }),
                   ],
                 },
               ],
             ],
           },
         },
+        {
+          canvas: [{ type: 'line', x1: MARGIN_X, y1: HEADER_HEIGHT - 1, x2: PAGE_WIDTH - MARGIN_X, y2: HEADER_HEIGHT - 1, lineWidth: 0.8, lineColor: COLORS.gold }],
+          absolutePosition: { x: 0, y: 0 },
+        },
       ],
     }),
     footer: (currentPage: number, pageCount: number) => ({
-      margin: [MARGIN_X, 8, MARGIN_X, 0],
+      margin: [MARGIN_X, 12, MARGIN_X, 0],
       stack: [
-        { canvas: [{ type: 'line', x1: 0, y1: 0, x2: PAGE_WIDTH - MARGIN_X * 2, y2: 0, lineWidth: 1, lineColor: COLORS.gold }] },
+        { canvas: [{ type: 'line', x1: 0, y1: 0, x2: PAGE_WIDTH - MARGIN_X * 2, y2: 0, lineWidth: 0.8, lineColor: COLORS.gold }] },
         {
-          margin: [0, 6, 0, 0],
+          margin: [0, 7, 0, 0],
           columns: [
             {
               width: '*',
               stack: [
-                // De a tres condiciones por renglón, para que no se corten.
-                ...chunk(BRAND.conditions, 3).map((line, i) => ({ text: line.join('  ·  '), fontSize: 7.5, color: COLORS.text, margin: [0, i ? 2 : 0, 0, 0] as [number, number, number, number] })),
-                { text: [`WhatsApp ${BRAND.whatsapp}`, BRAND.email, BRAND.web].join('  ·  '), fontSize: 7.5, bold: true, color: COLORS.bordo, margin: [0, 3, 0, 0] },
+                // De a dos condiciones por renglón, para que no se corten.
+                ...chunk(BRAND.conditions, 2).map((line, i) => ({ text: line.join('  ·  '), fontSize: 7, color: COLORS.text, margin: [0, i ? 2 : 0, 0, 0] as [number, number, number, number] })),
+                { text: [`WhatsApp ${BRAND.whatsapp}`, BRAND.email, BRAND.web].join('  ·  '), fontSize: 7.2, bold: true, color: COLORS.bordo, margin: [0, 4, 0, 0] },
               ],
             },
-            { width: 70, text: `Página ${currentPage} de ${pageCount}`, fontSize: 7.5, color: COLORS.muted, alignment: 'right', margin: [0, 5, 0, 0] },
+            { width: 70, text: `Página ${currentPage} de ${pageCount}`, fontSize: 7, color: COLORS.muted, alignment: 'right', margin: [0, 6, 0, 0] },
           ],
         },
       ],
@@ -290,10 +281,40 @@ export function buildPriceListDoc(sections: PdfSection[], date: Date): TDocument
   };
 }
 
-/** Fuentes estándar de PDF: no hace falta instalar archivos de fuentes en el servidor. */
+/** Archivo de @fontsource (dependencias del API): viajan en node_modules, no hace falta instalar nada en el servidor. */
+const fontsource = (pkg: string, file: string) => require.resolve(`@fontsource/${pkg}/files/${file}`);
+
+/**
+ * Fuentes estándar de PDF (las usan las facturas) y las del manual de marca para la lista de precios:
+ * DM Serif Display (títulos, un solo peso), Work Sans 400/600 (textos), Work Sans 500 (precios) y Montserrat 600 (rótulos).
+ */
 export const PDF_FONTS = {
   Helvetica: { normal: 'Helvetica', bold: 'Helvetica-Bold', italics: 'Helvetica-Oblique', bolditalics: 'Helvetica-BoldOblique' },
   Times: { normal: 'Times-Roman', bold: 'Times-Bold', italics: 'Times-Italic', bolditalics: 'Times-BoldItalic' },
+  DMSerifDisplay: {
+    normal: fontsource('dm-serif-display', 'dm-serif-display-latin-400-normal.woff'),
+    bold: fontsource('dm-serif-display', 'dm-serif-display-latin-400-normal.woff'),
+    italics: fontsource('dm-serif-display', 'dm-serif-display-latin-400-italic.woff'),
+    bolditalics: fontsource('dm-serif-display', 'dm-serif-display-latin-400-italic.woff'),
+  },
+  WorkSans: {
+    normal: fontsource('work-sans', 'work-sans-latin-400-normal.woff'),
+    bold: fontsource('work-sans', 'work-sans-latin-600-normal.woff'),
+    italics: fontsource('work-sans', 'work-sans-latin-400-italic.woff'),
+    bolditalics: fontsource('work-sans', 'work-sans-latin-600-italic.woff'),
+  },
+  WorkSansMedium: {
+    normal: fontsource('work-sans', 'work-sans-latin-500-normal.woff'),
+    bold: fontsource('work-sans', 'work-sans-latin-600-normal.woff'),
+    italics: fontsource('work-sans', 'work-sans-latin-500-italic.woff'),
+    bolditalics: fontsource('work-sans', 'work-sans-latin-600-italic.woff'),
+  },
+  Montserrat: {
+    normal: fontsource('montserrat', 'montserrat-latin-500-normal.woff'),
+    bold: fontsource('montserrat', 'montserrat-latin-600-normal.woff'),
+    italics: fontsource('montserrat', 'montserrat-latin-500-italic.woff'),
+    bolditalics: fontsource('montserrat', 'montserrat-latin-600-italic.woff'),
+  },
 };
 
 export function renderPdf(doc: TDocumentDefinitions): Promise<Buffer> {
