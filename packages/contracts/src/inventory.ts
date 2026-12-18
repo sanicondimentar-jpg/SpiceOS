@@ -48,6 +48,21 @@ export const breakPackSchema = z
   .refine((v) => v.fromVariantId !== v.toVariantId, { message: 'Elegí presentaciones distintas', path: ['toVariantId'] });
 export type BreakPackInput = z.infer<typeof breakPackSchema>;
 
+/** Armar combos por adelantado: usa los sobres sueltos y abre solo las cajas que falten. */
+export const assembleKitsSchema = z.object({
+  warehouseId: z.string().uuid(),
+  kitVariantId: z.string().uuid(),
+  quantity: z.number().int().positive().max(10_000),
+});
+export type AssembleKitsInput = z.infer<typeof assembleKitsSchema>;
+
+export const assemblyPlanQuerySchema = z.object({
+  warehouseId: z.string().uuid(),
+  kitVariantId: z.string().uuid(),
+  quantity: z.coerce.number().int().positive().max(10_000).default(1),
+});
+export type AssemblyPlanQuery = z.infer<typeof assemblyPlanQuerySchema>;
+
 export const stockQuerySchema = z.object({
   warehouseId: z.string().uuid().optional(),
   q: z.string().optional(),

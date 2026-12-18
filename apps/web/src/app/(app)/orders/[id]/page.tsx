@@ -145,6 +145,10 @@ function Actions({ order, can, onEdit, onConfirmed, initialError }: {
   const busy = confirm.isPending || transition.isPending;
   const error = confirm.error?.message ?? transition.error?.message ?? (confirm.isIdle && transition.isIdle ? initialError : null);
   const review = order.status === 'PENDING_REVIEW';
+  // Si faltan sueltos o combos, el mismo botón abre las cajas: se avisa cuáles antes de tocarlo.
+  const opens = order.packsToOpen.length > 0 && (order.status === 'DRAFT' || review || order.status === 'CONFIRMED');
+  const totalPacks = order.packsToOpen.reduce((s, p) => s + p.packs, 0);
+  const openLabel = `abrir ${totalPacks} caja${totalPacks === 1 ? '' : 's'}`;
 
   return (
     <div className="ml-auto flex max-w-xl flex-col items-end gap-2 print:hidden">
@@ -156,7 +160,7 @@ function Actions({ order, can, onEdit, onConfirmed, initialError }: {
         )}
         {(order.status === 'DRAFT' || review) && can('orders.order.confirm') && (
           <Button size="sm" disabled={busy} onClick={() => confirm.mutate(undefined, { onSuccess: (r) => onConfirmed(r.shortages.length ? r.shortages : null) })}>
-            {confirm.isPending ? 'Reservando stock…' : review ? 'Aprobar y reservar stock' : 'Confirmar y reservar stock'}
+            {confirm.isPending ? 'Reservando stock…' : `${review ? 'Aprobar' : 'Confirmar'}${opens ? `, ${openLabel}` : ''} y reservar stock`}
           </Button>
         )}
         {next && can('orders.order.write') && (
@@ -168,10 +172,24 @@ function Actions({ order, can, onEdit, onConfirmed, initialError }: {
               transition.mutate({ to: next.to });
             }}
           >
-            {next.label}
+            {next.to === 'PICKING' && opens ? `Abrir ${totalPacks} caja${totalPacks === 1 ? '' : 's'} y empezar preparación` : next.label}
           </Button>
         )}
       </div>
+      {opens && (
+        <div className="w-full rounded-md border border-primary/30 bg-primary/5 p-3 text-sm">
+          <div className="font-medium">Para armar este pedido hay que abrir:</div>
+          <ul className="mt-1 list-disc pl-5">
+            {order.packsToOpen.map((p) => <li key={p.sku}>{number(p.packs)} × {p.description} <span className="font-mono text-xs text-muted-foreground">[{p.sku}]</span></li>)}
+          </ul>
+          <div className="mt-1 text-xs text-muted-foreground">Al tocar el botón se abren solas y los sobres quedan reservados para el pedido.</div>
+        </div>
+      )}
+      {order.missingAfterOpening.length > 0 && (order.status === 'DRAFT' || review || order.status === 'CONFIRMED') && (
+        <div className="w-full rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">
+          Aun abriendo todas las cajas faltan: {order.missingAfterOpening.map((m) => `${number(m.missing)} × ${m.description}`).join(', ')}.
+        </div>
+      )}
       {cancelling && review && (
         <div className="flex flex-wrap justify-end gap-2">
           {DISCARD_REASONS.map((r) => (
@@ -232,7 +250,8 @@ function Lines({ order }: { order: OrderDetail }) {
                 <div className="font-mono text-xs text-muted-foreground">{l.sku}</div>
                 {l.components.length > 0 && (
                   <ul className="mt-1 text-xs text-muted-foreground">
-                    {l.components.map((c) => <li key={c.sku}>{number(c.quantity)} × {c.description} <span className="font-mono">[{c.sku}]</span></li>)}
+                    {!!l.readyKits && <li>{number(l.readyKits)} ya armado{l.readyKits === 1 ? '' : 's'}</li>}
+                    {l.components.filter((c) => c.quantity > 0).map((c) => <li key={c.sku}>{number(c.quantity)} × {c.description} <span className="font-mono">[{c.sku}]</span></li>)}
                   </ul>
                 )}
               </td>
@@ -314,7 +333,8 @@ function MobileLines({ order, showVat, showAvailable }: { order: OrderDetail; sh
               <div className="font-mono text-xs text-muted-foreground">{l.sku}</div>
               {l.components.length > 0 && (
                 <ul className="mt-1 text-xs text-muted-foreground">
-                  {l.components.map((c) => <li key={c.sku}>{number(c.quantity)} × {c.description}</li>)}
+                  {!!l.readyKits && <li>{number(l.readyKits)} ya armado{l.readyKits === 1 ? '' : 's'}</li>}
+                  {l.components.filter((c) => c.quantity > 0).map((c) => <li key={c.sku}>{number(c.quantity)} × {c.description}</li>)}
                 </ul>
               )}
               {l.lots.length > 0 && (

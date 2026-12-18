@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import type { AdjustStockInput, BreakPackInput, MovementsQuery, ReceiveStockInput, StockQuery } from '@spiceos/contracts';
+import type { AdjustStockInput, AssembleKitsInput, AssemblyPlanQuery, BreakPackInput, MovementsQuery, ReceiveStockInput, StockQuery } from '@spiceos/contracts';
 import { PERMISSIONS } from '@spiceos/contracts';
 import { DomainEvent } from '../../shared/domain/domain-event';
 import { BusinessRuleError, NotFoundError } from '../../shared/domain/errors';
@@ -9,6 +9,7 @@ import { RequestContextStore } from '../../shared/tenancy/request-context';
 import { UnitOfWork, UowScope } from '../../shared/unit-of-work';
 import { ProductsService } from '../catalog/application/products.service';
 import { allocateFefo } from './fefo';
+import { maxAssemblable, planAssembly, type ComponentPlan } from './kit-assembly';
 import { pickPacks } from './pack-sources';
 import { lotCodeFor } from './lot-code';
 import { InventoryFacade } from './inventory.facade';
@@ -43,8 +44,9 @@ export class InventoryService {
           AND (${query.warehouseId ?? null}::uuid IS NULL OR s.warehouse_id = ${query.warehouseId ?? null}::uuid)
         LEFT JOIN lots l ON l.id = s.lot_id
         WHERE v.is_active
-          -- Los combos no tienen stock propio (descuentan el de sus sobres).
-          AND NOT EXISTS (SELECT 1 FROM kit_components k WHERE k.kit_variant_id = v.id)
+          -- Un combo aparece solo si alguna vez se armó por adelantado (si no, descuenta el stock de sus sobres).
+          AND (NOT EXISTS (SELECT 1 FROM kit_components k WHERE k.kit_variant_id = v.id)
+               OR EXISTS (SELECT 1 FROM stock_items x WHERE x.variant_id = v.id))
           AND (${like}::text IS NULL OR v.sku ILIKE ${like} OR p.name ILIKE ${like} OR v.name ILIKE ${like})
         GROUP BY v.id, p.name
         ORDER BY p.name, v.sku`;
@@ -196,6 +198,137 @@ export class InventoryService {
       await this.checkBelowMinimum(tx, scope, [from.id]);
       return { packs: input.packs, units: input.packs * input.unitsPerPack, lots };
     });
+  }
+
+  /**
+   * Qué pasaría al armar `quantity` combos: de cada sobre cuántos salen de sueltos, qué cajas se
+   * abren y qué falta. También cuántos combos se pueden armar como máximo y cuántos hay armados.
+   */
+  assemblyPlan(query: AssemblyPlanQuery) {
+    return this.uow.read(async (tx) => {
+      await this.assertWarehouse(tx, query.warehouseId);
+      const kit = await this.kitVariant(tx, query.kitVariantId);
+      const components = await this.ledger.assemblyComponents(tx, query.warehouseId, kit.id);
+      const ready = (await this.ledger.stockAvailable(tx, query.warehouseId, [kit.id])).get(kit.id) ?? 0;
+      const plan = planAssembly(query.quantity, components);
+      return {
+        kit: { variantId: kit.id, sku: kit.sku, name: kit.name },
+        quantity: query.quantity,
+        ready: Math.max(ready, 0),
+        max: maxAssemblable(components),
+        components: await this.describePlan(tx, plan),
+      };
+    });
+  }
+
+  /**
+   * Arma combos por adelantado: de cada sobre usa primero los sueltos que hay y, si no alcanzan,
+   * abre solas las cajas que falten (la presentación con más cajas en stock). Los sobres salen del
+   * stock y entran los combos armados, listos para vender. Si falta mercadería no arma ninguno.
+   */
+  assembleKits(input: AssembleKitsInput) {
+    return this.uow.run(async (tx, scope) => {
+      await this.assertWarehouse(tx, input.warehouseId);
+      const kit = await this.kitVariant(tx, input.kitVariantId);
+      const components = await this.ledger.assemblyComponents(tx, input.warehouseId, kit.id);
+      const plan = planAssembly(input.quantity, components);
+      const short = plan.filter((p) => p.missing > 0);
+      if (short.length) {
+        throw new BusinessRuleError(
+          `No alcanza para armar ${input.quantity} × ${kit.sku}, aun abriendo cajas. Faltan ${short.map((p) => `${p.missing} de ${p.sku}`).join(', ')}.`,
+        );
+      }
+      const ref = { referenceType: 'kit_assembly', referenceId: kit.id, reasonSuffix: ` para armar ${input.quantity} × ${kit.sku}` };
+      const variants = await this.variantsById(tx, [
+        kit.id,
+        ...plan.flatMap((p) => [p.variantId, ...p.open.map((o) => o.variantId), ...p.moveFrom.map((m) => m.variantId)]),
+      ]);
+      // 1. Abrir las cajas y pasar stock de las presentaciones iguales.
+      for (const p of plan) {
+        const to = variants.get(p.variantId)!;
+        for (const o of p.open) {
+          await this.openPacks(tx, { warehouseId: input.warehouseId, from: variants.get(o.variantId)!, to, packs: o.packs, unitsPerPack: o.perPack, sellableOnly: true, ...ref });
+        }
+        for (const m of p.moveFrom) {
+          await this.openPacks(tx, {
+            warehouseId: input.warehouseId,
+            from: variants.get(m.variantId)!,
+            to,
+            packs: m.units,
+            unitsPerPack: 1,
+            sellableOnly: true,
+            ...ref,
+            reason: `Pase de ${m.units} × ${m.sku} a ${to.sku} (misma mercadería)${ref.reasonSuffix}`,
+          });
+        }
+      }
+      // 2. Salen los sobres (por FEFO) y entran los combos.
+      const reason = `Armado de ${input.quantity} × ${kit.sku}`;
+      let kitCost = 0;
+      for (const p of plan) {
+        const v = variants.get(p.variantId)!;
+        await this.consumeSellable(tx, input.warehouseId, v, p.needed, { referenceType: 'kit_assembly', referenceId: kit.id, reason });
+        kitCost += v.cost * (p.needed / input.quantity);
+      }
+      await this.ledger.post(tx, {
+        warehouseId: input.warehouseId,
+        variantId: kit.id,
+        lotId: null,
+        type: 'PRODUCTION_IN',
+        quantity: input.quantity,
+        unitCost: Math.round(kitCost * 10000) / 10000,
+        referenceType: 'kit_assembly',
+        referenceId: kit.id,
+        reason,
+      });
+      const opened = plan.flatMap((p) => p.open.map((o) => ({ sku: o.sku, packs: o.packs })));
+      scope.auditLog({ action: 'stock.assemble_kits', entityType: 'variant', entityId: kit.id, after: { warehouseId: input.warehouseId, quantity: input.quantity, opened } });
+      await this.checkBelowMinimum(tx, scope, plan.flatMap((p) => [p.variantId, ...p.open.map((o) => o.variantId), ...p.moveFrom.map((m) => m.variantId)]));
+      return { kit: kit.sku, quantity: input.quantity, components: await this.describePlan(tx, plan) };
+    });
+  }
+
+  /** Saca `quantity` de una presentación por FEFO, solo de lotes vendibles. */
+  private async consumeSellable(tx: Tx, warehouseId: string, v: { id: string; sku: string; cost: number }, quantity: number, ref: { referenceType: string; referenceId: string; reason: string }) {
+    const rows = await tx.$queryRaw<{ id: string; lot_id: string | null; expires_at: Date | null; available: number }[]>`
+      SELECT s.id, s.lot_id, l.expires_at, (s.on_hand - s.reserved)::float AS available
+      FROM stock_items s LEFT JOIN lots l ON l.id = s.lot_id
+      WHERE s.warehouse_id = ${warehouseId}::uuid AND s.variant_id = ${v.id}::uuid
+        AND (l.id IS NULL OR (l.quality_status = 'APPROVED' AND (l.expires_at IS NULL OR l.expires_at > current_date)))
+      FOR UPDATE OF s`;
+    const plan = allocateFefo(rows.map((b) => ({ stockItemId: b.id, lotId: b.lot_id, expiresAt: b.expires_at, available: b.available })), quantity);
+    if (!plan) {
+      const available = rows.reduce((s, b) => s + Math.max(b.available, 0), 0);
+      throw new BusinessRuleError(`Hay ${available} unidades de ${v.sku} disponibles y el armado necesita ${quantity}`);
+    }
+    for (const part of plan) {
+      await this.ledger.post(tx, { warehouseId, variantId: v.id, lotId: part.lotId, type: 'PRODUCTION_OUT', quantity: -part.quantity, unitCost: v.cost, ...ref });
+    }
+  }
+
+  /** El plan con el nombre de cada sobre y de cada caja, para mostrarlo. */
+  private async describePlan(tx: Tx, plan: ComponentPlan[]) {
+    const ids = plan.flatMap((p) => [p.variantId, ...p.open.map((o) => o.variantId), ...p.moveFrom.map((m) => m.variantId)]);
+    const rows = await tx.productVariant.findMany({ where: { id: { in: ids } }, select: { id: true, name: true, product: { select: { name: true } } } });
+    const name = new Map(rows.map((r) => [r.id, `${r.product.name} ${r.name}`]));
+    return plan.map((p) => ({
+      sku: p.sku,
+      description: name.get(p.variantId) ?? p.sku,
+      needed: p.needed,
+      fromLoose: p.fromLoose,
+      open: p.open.map((o) => ({ sku: o.sku, description: name.get(o.variantId) ?? o.sku, packs: o.packs, units: o.packs * o.perPack })),
+      moveFrom: p.moveFrom.map((m) => ({ sku: m.sku, description: name.get(m.variantId) ?? m.sku, units: m.units })),
+      missing: p.missing,
+    }));
+  }
+
+  private async kitVariant(tx: Tx, id: string) {
+    const v = await tx.productVariant.findFirst({
+      where: { id, kitComponents: { some: {} } },
+      select: { id: true, sku: true, name: true, product: { select: { name: true } } },
+    });
+    if (!v) throw new NotFoundError('Combo', id);
+    return { id: v.id, sku: v.sku, name: `${v.product.name} ${v.name}` };
   }
 
   /**

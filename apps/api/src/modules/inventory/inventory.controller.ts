@@ -3,11 +3,15 @@ import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import {
   PERMISSIONS,
   adjustStockSchema,
+  assembleKitsSchema,
+  assemblyPlanQuerySchema,
   breakPackSchema,
   movementsQuerySchema,
   receiveStockSchema,
   stockQuerySchema,
   type AdjustStockInput,
+  type AssembleKitsInput,
+  type AssemblyPlanQuery,
   type BreakPackInput,
   type MovementsQuery,
   type ReceiveStockInput,
@@ -33,6 +37,12 @@ export class InventoryController {
   @RequirePermissions(PERMISSIONS.inventory.read)
   stock(@Query(new ZodPipe(stockQuerySchema)) query: StockQuery) {
     return this.inventory.stock(query);
+  }
+
+  @Get('kit-assembly')
+  @RequirePermissions(PERMISSIONS.inventory.read)
+  assemblyPlan(@Query(new ZodPipe(assemblyPlanQuerySchema)) query: AssemblyPlanQuery) {
+    return this.inventory.assemblyPlan(query);
   }
 
   @Get('stock/:variantId')
@@ -63,5 +73,11 @@ export class InventoryController {
   @RequirePermissions(PERMISSIONS.inventory.adjust)
   breakPack(@Body(new ZodPipe(breakPackSchema)) body: BreakPackInput) {
     return this.inventory.breakPack(body);
+  }
+
+  @Post('kit-assembly')
+  @RequirePermissions(PERMISSIONS.inventory.adjust)
+  assembleKits(@Body(new ZodPipe(assembleKitsSchema)) body: AssembleKitsInput) {
+    return this.inventory.assembleKits(body);
   }
 }
