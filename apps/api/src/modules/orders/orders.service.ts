@@ -18,6 +18,7 @@ import { RequestContextStore } from '../../shared/tenancy/request-context';
 import { nextNumber } from '../../shared/sequences';
 import { CatalogFacade } from '../catalog/catalog.facade';
 import { CrmFacade } from '../crm/crm.facade';
+import { planAssembly } from '../inventory/kit-assembly';
 import { InventoryFacade } from '../inventory/inventory.facade';
 import { InventoryService } from '../inventory/inventory.service';
 import { PurchasingService, type ShortageLine, type ShortageResult } from '../purchasing/purchasing.service';
@@ -237,11 +238,14 @@ export class OrdersService {
       const rank = (l: (typeof order.lines)[number]) => (kits.has(l.variantId) ? 2 : l.variant.sku.endsWith('-U') ? 1 : 0);
       const lines = [...order.lines].sort((a, b) => rank(a) - rank(b));
       for (const line of lines) {
-        // Un combo reserva cada componente; la reserva queda en la línea del combo.
-        const parts = kits.get(line.variantId)?.map((c) => ({ variantId: c.variantId, sku: c.sku, perUnit: c.quantity })) ?? [{ variantId: line.variantId, sku: line.variant.sku, perUnit: 1 }];
+        // Un combo reserva primero los ya armados y, para el resto, cada componente; la reserva queda en la línea del combo.
+        const comps = kits.get(line.variantId);
+        let units = Number(line.quantity);
+        if (comps) units = await this.reserveReadyKits(tx, order, line.id, line.variantId, units);
+        const parts = comps?.map((c) => ({ variantId: c.variantId, sku: c.sku, perUnit: c.quantity })) ?? [{ variantId: line.variantId, sku: line.variant.sku, perUnit: 1 }];
         let backorder = 0;
-        for (const part of parts) {
-          const missing = await this.reserveOpeningPacks(tx, scope, order, line.id, part, Number(line.quantity) * part.perUnit, opened);
+        for (const part of units > 0 ? parts : []) {
+          const missing = await this.reserveOpeningPacks(tx, scope, order, line.id, part, units * part.perUnit, opened);
           if (missing > 0) {
             short.push({ orderLineId: line.id, variantId: part.variantId, missing });
             backorder = Math.max(backorder, Math.ceil(missing / part.perUnit));
@@ -300,6 +304,74 @@ export class OrdersService {
       }
     }
     if (allocations.length) {
+      await tx.orderAllocation.createMany({
+        data: allocations.map((a) => ({ tenantId: ctx.tenantId, orderLineId, stockItemId: a.stockItemId, lotId: a.lotId, quantity: a.quantity })),
+      });
+    }
+    return missing;
+  }
+
+  /**
+   * Qué cajas abriría el sistema para los sueltos (y los combos) que todavía no están reservados:
+   * al confirmar, todo el pedido; ya confirmado, lo que quedó pendiente. También lo que faltaría
+   * aun abriendo todas las cajas.
+   */
+  private async previewOpening(
+    tx: Tx,
+    o: { status: string; warehouseId: string; lines: { variantId: string; quantity: unknown; backorderQty: unknown; variant: { sku: string }; allocations: { quantity: unknown; stockItem: { variantId: string } }[] }[] },
+  ) {
+    const confirmed = o.status === 'CONFIRMED';
+    const lines = confirmed ? o.lines.filter((l) => Number(l.backorderQty) > 0) : o.lines;
+    if (!lines.length) return { packs: [], missing: [] };
+    const kits = await this.inventory.kitComponents(tx, lines.map((l) => l.variantId));
+    const kitReady = await this.inventory.stockAvailable(tx, o.warehouseId, [...kits.keys()]);
+    const need = new Map<string, { sku: string; quantity: number }>();
+    const add = (variantId: string, sku: string, q: number) => {
+      if (q <= 0 || !/-U$/i.test(sku)) return;
+      need.set(variantId, { sku, quantity: (need.get(variantId)?.quantity ?? 0) + q });
+    };
+    for (const l of lines) {
+      const reserved = (id: string) => l.allocations.filter((a) => a.stockItem.variantId === id).reduce((s, a) => s + Number(a.quantity), 0);
+      const comps = kits.get(l.variantId);
+      if (!comps) {
+        add(l.variantId, l.variant.sku, confirmed ? Number(l.backorderQty) : Number(l.quantity));
+        continue;
+      }
+      let toBuild = Number(l.quantity) - reserved(l.variantId);
+      const ready = Math.max(0, Math.min(toBuild, kitReady.get(l.variantId) ?? 0));
+      kitReady.set(l.variantId, (kitReady.get(l.variantId) ?? 0) - ready);
+      toBuild -= ready;
+      for (const c of comps) add(c.variantId, c.sku, toBuild * c.quantity - (confirmed ? reserved(c.variantId) : 0));
+    }
+    if (!need.size) return { packs: [], missing: [] };
+    const ids = [...need.keys()];
+    const loose = await this.inventory.stockAvailable(tx, o.warehouseId, ids);
+    const packs = await this.inventory.packSources(tx, o.warehouseId, ids);
+    const shared = await this.inventory.sharedStockSources(tx, o.warehouseId, ids);
+    const plan = planAssembly(
+      1,
+      ids.map((id) => ({ variantId: id, sku: need.get(id)!.sku, perKit: need.get(id)!.quantity, available: loose.get(id) ?? 0, packs: packs.get(id) ?? [], shared: shared.get(id) ?? [] })),
+    );
+    const byPack = new Map<string, number>();
+    for (const p of plan) for (const x of p.open) byPack.set(x.variantId, (byPack.get(x.variantId) ?? 0) + x.packs);
+    const missing = plan.filter((p) => p.missing > 0);
+    const variants = await tx.productVariant.findMany({
+      where: { id: { in: [...byPack.keys(), ...missing.map((m) => m.variantId)] } },
+      select: { id: true, sku: true, name: true, product: { select: { name: true } } },
+      orderBy: { sku: 'asc' },
+    });
+    const name = new Map(variants.map((v) => [v.id, `${v.product.name} ${v.name}`]));
+    return {
+      packs: variants.filter((v) => byPack.has(v.id)).map((v) => ({ sku: v.sku, description: name.get(v.id)!, packs: byPack.get(v.id)! })),
+      missing: missing.map((m) => ({ sku: m.sku, description: name.get(m.variantId) ?? m.sku, missing: m.missing })),
+    };
+  }
+
+  /** Reserva combos ya armados (stock propio del combo). Devuelve cuántos faltan armar con sobres. */
+  private async reserveReadyKits(tx: Tx, order: { warehouseId: string }, orderLineId: string, kitVariantId: string, quantity: number) {
+    const { allocations, missing } = await this.inventory.reserveUpTo(tx, order.warehouseId, kitVariantId, quantity);
+    if (allocations.length) {
+      const ctx = RequestContextStore.get();
       await tx.orderAllocation.createMany({
         data: allocations.map((a) => ({ tenantId: ctx.tenantId, orderLineId, stockItemId: a.stockItemId, lotId: a.lotId, quantity: a.quantity })),
       });
@@ -447,7 +519,7 @@ export class OrdersService {
           lines: {
             orderBy: { variant: { sku: 'asc' } },
             include: {
-              allocations: { include: { lot: { select: { code: true, expiresAt: true } }, stockItem: { select: { variant: { select: { sku: true } } } } } },
+              allocations: { include: { lot: { select: { code: true, expiresAt: true } }, stockItem: { select: { variantId: true, variant: { select: { sku: true } } } } } },
               variant: { select: { sku: true, name: true, product: { select: { name: true } }, kitComponents: { select: { quantity: true, component: { select: { sku: true, name: true, product: { select: { name: true } } } } } } } },
               purchaseOrderLine: { select: { purchaseOrder: { select: { id: true, number: true, status: true } } } },
             },
@@ -455,6 +527,9 @@ export class OrdersService {
         },
       });
       if (!o) throw new NotFoundError('Pedido', id);
+      // Combos reservados de los ya armados en Inventario (salen en su bolsa, no se arman con sobres).
+      const readyKits = (l: (typeof o.lines)[number]) =>
+        l.allocations.filter((a) => a.stockItem.variant.sku === l.variant.sku).reduce((s, a) => s + Number(a.quantity), 0);
       const available = EDITABLE.includes(o.status) ? await this.inventory.available(tx, o.warehouseId, o.lines.map((l) => l.variantId)) : null;
       // Para detectar pedidos web repetidos: otros pedidos del mismo cliente en los últimos días.
       const duplicates =
@@ -466,6 +541,8 @@ export class OrdersService {
               select: { id: true, number: true, status: true, total: true, createdAt: true },
             })
           : [];
+      // Cajas que se van a abrir al confirmar o al preparar (para avisar antes de tocar el botón).
+      const opening = ['DRAFT', 'PENDING_REVIEW', 'CONFIRMED'].includes(o.status) ? await this.previewOpening(tx, o) : { packs: [], missing: [] };
       // Cajas que el sistema abrió para este pedido (para saber qué caja agarrar).
       const openMoves = await tx.stockMovement.findMany({ where: { referenceType: 'sales_order', referenceId: o.id, type: 'PRODUCTION_OUT' }, select: { variantId: true, quantity: true } });
       const openedPacks = await this.describeOpened(tx, openMoves.map((m) => ({ variantId: m.variantId, packs: -Number(m.quantity) })));
@@ -474,6 +551,8 @@ export class OrdersService {
         number: o.number,
         status: o.status,
         openedPacks,
+        packsToOpen: opening.packs,
+        missingAfterOpening: opening.missing,
         statusLabel: STATUS_LABEL[o.status],
         nextStatuses: TRANSITIONS[o.status] ?? [],
         version: o.version,
@@ -513,11 +592,12 @@ export class OrdersService {
           backorderQty: Number(l.backorderQty),
           purchaseOrder: l.purchaseOrderLine?.purchaseOrder ?? null,
           lots: l.allocations.map((a) => ({ sku: a.stockItem.variant.sku, lot: a.lot?.code ?? null, expiresAt: a.lot?.expiresAt ?? null, quantity: Number(a.quantity) })),
-          // Combo: qué sobres lleva (para armarlo al preparar el pedido).
+          // Combo: cuántos salen ya armados y qué sobres lleva el resto (para armarlo al preparar el pedido).
+          ...(l.variant.kitComponents.length > 0 && { readyKits: readyKits(l) }),
           components: l.variant.kitComponents.map((c) => ({
             sku: c.component.sku,
             description: `${c.component.product.name} ${c.component.name}`,
-            quantity: Number(c.quantity) * Number(l.quantity),
+            quantity: Number(c.quantity) * (Number(l.quantity) - readyKits(l)),
           })),
         })),
         history: o.statusHistory.map((h) => ({ from: h.from, to: h.to, at: h.changedAt, by: h.changedBy, reason: h.reason })),
@@ -535,14 +615,23 @@ export class OrdersService {
     const opened: OpenedPacks[] = [];
     for (const line of pending) {
       const label = `${line.variant.product.name} ${line.variant.name} (${line.variant.sku})`;
-      // Combo: a cada componente le falta lo que pide el combo menos lo que ya se reservó de él.
+      // Combo: primero combos ya armados; a cada componente le falta lo que piden los combos que no
+      // estaban armados menos lo que ya se reservó de él.
       const reserved = (variantId: string) => line.allocations.filter((a) => a.stockItem.variantId === variantId).reduce((s, a) => s + Number(a.quantity), 0);
-      const parts = kits.get(line.variantId)?.map((c) => ({ variantId: c.variantId, sku: c.sku, quantity: Number(line.quantity) * c.quantity - reserved(c.variantId), label: `${c.sku} del ${label}` })) ?? [
+      const comps = kits.get(line.variantId);
+      let toBuild = Number(line.quantity) - reserved(line.variantId);
+      if (comps) {
+        const fromKits = comps.map((c) => Math.floor((toBuild * c.quantity - reserved(c.variantId)) / c.quantity + 1e-9));
+        // Solo se toman combos armados para los que todavía no tienen ningún sobre reservado.
+        const free = Math.max(0, Math.min(...fromKits));
+        if (free > 0) toBuild -= free - (await this.reserveReadyKits(tx, order, line.id, line.variantId, free));
+      }
+      const parts = comps?.map((c) => ({ variantId: c.variantId, sku: c.sku, quantity: toBuild * c.quantity - reserved(c.variantId), label: `${c.sku} del ${label}` })) ?? [
         { variantId: line.variantId, sku: line.variant.sku, quantity: Number(line.backorderQty), label },
       ];
       for (const part of parts.filter((p) => p.quantity > 0)) {
         const missing = await this.reserveOpeningPacks(tx, scope, order, line.id, part, part.quantity, opened);
-        if (missing > 0) throw new BusinessRuleError(`Todavía falta mercadería para preparar el pedido. Faltan ${missing} de ${part.label}.`);
+        if (missing > 0) throw new BusinessRuleError(`Todavía falta mercadería para preparar el pedido, aun abriendo las cajas que hay. Faltan ${missing} de ${part.label}.`);
       }
       await tx.salesOrderLine.update({ where: { id: line.id }, data: { backorderQty: 0 } });
     }

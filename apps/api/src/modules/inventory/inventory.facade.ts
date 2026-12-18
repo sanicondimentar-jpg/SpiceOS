@@ -4,6 +4,7 @@ import type { Tx } from '../../shared/prisma/prisma.service';
 import { BusinessRuleError } from '../../shared/domain/errors';
 import { RequestContextStore } from '../../shared/tenancy/request-context';
 import { Allocation, allocateFefo } from './fefo';
+import type { AssemblyComponent } from './kit-assembly';
 import { openableUnits, unitsFromPack, type PackSource } from './pack-sources';
 
 export interface MovementInput {
@@ -171,7 +172,8 @@ export class InventoryFacade {
 
   /**
    * Disponible (existente − reservado) por variante en un depósito.
-   * Un combo no tiene stock propio: alcanza para tantos combos como permita su componente más escaso.
+   * Un combo cuenta los que ya están armados (stock propio) más los que alcanzan a armarse con su
+   * componente más escaso.
    */
   async available(tx: Tx, warehouseId: string, variantIds: string[]): Promise<Map<string, number>> {
     if (!variantIds.length) return new Map();
@@ -185,7 +187,8 @@ export class InventoryFacade {
     const shared = await this.sharedStockSources(tx, warehouseId, ids);
     for (const [unitId, list] of sources) base.set(unitId, (base.get(unitId) ?? 0) + openableUnits(list));
     for (const [id, list] of shared) base.set(id, (base.get(id) ?? 0) + list.reduce((s, x) => s + Math.max(x.available, 0), 0));
-    for (const [kitId, comps] of kits) base.set(kitId, kitAvailable(comps, base));
+    const ready = kits.size ? await this.stockAvailable(tx, warehouseId, [...kits.keys()]) : new Map<string, number>();
+    for (const [kitId, comps] of kits) base.set(kitId, Math.max(ready.get(kitId) ?? 0, 0) + kitAvailable(comps, base));
     return base;
   }
 
@@ -198,17 +201,27 @@ export class InventoryFacade {
     if (!variantIds.length) return out;
     const units = await tx.productVariant.findMany({
       where: { id: { in: [...new Set(variantIds)] }, sku: { endsWith: '-U', mode: 'insensitive' } },
-      select: { id: true, sku: true, name: true, productId: true },
+      select: { id: true, sku: true, name: true, productId: true, product: { select: { name: true } } },
     });
     if (!units.length) return out;
+    // Cajas del mismo producto, o de otro producto con el mismo nombre (la caja de 15 y la de 50 de
+    // "Pimienta Negra Molida" a veces quedaron cargadas como productos distintos).
+    const names = [...new Set(units.map((u) => u.product.name.trim()))];
     const packs = await tx.productVariant.findMany({
-      where: { productId: { in: [...new Set(units.map((u) => u.productId))] }, isActive: true, NOT: { sku: { endsWith: '-U', mode: 'insensitive' } }, kitComponents: { none: {} } },
-      select: { id: true, sku: true, name: true, productId: true },
+      where: {
+        OR: [{ productId: { in: [...new Set(units.map((u) => u.productId))] } }, ...names.map((n) => ({ product: { name: { equals: n, mode: 'insensitive' as const } } }))],
+        isActive: true,
+        product: { deletedAt: null },
+        NOT: { sku: { endsWith: '-U', mode: 'insensitive' } },
+        kitComponents: { none: {} },
+      },
+      select: { id: true, sku: true, name: true, productId: true, product: { select: { name: true } } },
     });
     const stock = await this.stockAvailable(tx, warehouseId, packs.map((p) => p.id));
+    const same = (a: string, b: string) => a.trim().localeCompare(b.trim(), 'es', { sensitivity: 'base' }) === 0;
     for (const u of units) {
       const list: PackSource[] = [];
-      for (const p of packs.filter((x) => x.productId === u.productId)) {
+      for (const p of packs.filter((x) => x.productId === u.productId || same(x.product.name, u.product.name))) {
         const perPack = unitsFromPack(u, p);
         if (perPack) list.push({ variantId: p.id, sku: p.sku, perPack, available: stock.get(p.id) ?? 0 });
       }
@@ -243,7 +256,29 @@ export class InventoryFacade {
     return out;
   }
 
-  private async stockAvailable(tx: Tx, warehouseId: string, variantIds: string[]): Promise<Map<string, number>> {
+  /**
+   * Lo que hace falta para planificar el armado de un combo: cada sobre con sus sueltos disponibles,
+   * las cajas de las que puede salir y las presentaciones que comparten su stock.
+   */
+  async assemblyComponents(tx: Tx, warehouseId: string, kitVariantId: string): Promise<AssemblyComponent[]> {
+    const comps = (await this.kitComponents(tx, [kitVariantId])).get(kitVariantId) ?? [];
+    if (!comps.length) return [];
+    const ids = comps.map((c) => c.variantId);
+    const loose = await this.stockAvailable(tx, warehouseId, ids);
+    const packs = await this.packSources(tx, warehouseId, ids);
+    const shared = await this.sharedStockSources(tx, warehouseId, ids);
+    return comps.map((c) => ({
+      variantId: c.variantId,
+      sku: c.sku,
+      perKit: c.quantity,
+      available: loose.get(c.variantId) ?? 0,
+      packs: packs.get(c.variantId) ?? [],
+      shared: shared.get(c.variantId) ?? [],
+    }));
+  }
+
+  /** Disponible (existente − reservado) solo en lotes vendibles, sin contar cajas por abrir. */
+  async stockAvailable(tx: Tx, warehouseId: string, variantIds: string[]): Promise<Map<string, number>> {
     if (!variantIds.length) return new Map();
     const rows = await tx.$queryRaw<{ variant_id: string; available: number }[]>`
       SELECT s.variant_id, sum(s.on_hand - s.reserved)::float AS available

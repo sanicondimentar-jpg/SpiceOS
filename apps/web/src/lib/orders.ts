@@ -62,6 +62,10 @@ export interface OrderDetail {
   status: OrderStatus;
   /** Cajas que el sistema abrió solo para armar los sueltos (y combos) de este pedido. */
   openedPacks: { sku: string; description: string; packs: number }[];
+  /** Cajas que se abren solas al confirmar o al empezar la preparación (para los sueltos y combos que faltan). */
+  packsToOpen: { sku: string; description: string; packs: number }[];
+  /** Lo que falta aun abriendo todas las cajas. */
+  missingAfterOpening: { sku: string; description: string; missing: number }[];
   statusLabel: string;
   nextStatuses: string[];
   version: number;
@@ -106,7 +110,9 @@ export interface OrderDetail {
     backorderQty: number;
     purchaseOrder: { id: string; number: string; status: string } | null;
     lots: { sku: string; lot: string | null; expiresAt: string | null; quantity: number }[];
-    /** Combo: los sobres que lleva (cantidad total de la línea). */
+    /** Combo: cuántos salen ya armados (de los preparados en Inventario). */
+    readyKits?: number;
+    /** Combo: los sobres que llevan los combos que hay que armar al preparar. */
     components: { sku: string; description: string; quantity: number }[];
   }[];
   history: { from: OrderStatus | null; to: OrderStatus; at: string; by: string | null; reason: string | null }[];

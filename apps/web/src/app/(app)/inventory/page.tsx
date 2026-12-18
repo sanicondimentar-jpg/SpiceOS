@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { Fragment, useState } from 'react';
-import { ChevronDown, ChevronRight, History, PackageOpen, PackagePlus, Search, Upload } from 'lucide-react';
+import { Boxes, ChevronDown, ChevronRight, History, PackageOpen, PackagePlus, Search, Upload } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -11,7 +11,8 @@ import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useMe } from '@/lib/hooks';
 import { optNumber } from '@/lib/form';
-import { useAdjustStock, useBreakPack, useStock, useVariantStock, useWarehouses, type StockRow } from '@/lib/inventory';
+import { useAdjustStock, useAssembleKits, useAssemblyPlan, useBreakPack, useStock, useVariantStock, useWarehouses, type StockRow } from '@/lib/inventory';
+import { useRecommendations } from '@/lib/recommendations';
 import { cn, date, money, number } from '@/lib/utils';
 
 export default function InventoryPage() {
@@ -21,6 +22,7 @@ export default function InventoryPage() {
   const [onlyLow, setOnlyLow] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
   const [breaking, setBreaking] = useState(false);
+  const [assembling, setAssembling] = useState(false);
   const { data: rows, isLoading } = useStock({ warehouseId: warehouseId || undefined, q, onlyLow });
   // Primero lo que hay en existencia y abajo lo que está en 0; dentro de cada grupo se mantiene el orden que manda la API.
   const data = rows && [...rows.filter((r) => r.onHand > 0), ...rows.filter((r) => !(r.onHand > 0))];
@@ -40,12 +42,14 @@ export default function InventoryPage() {
             <>
               <Button asChild variant="outline" size="sm" className="hidden sm:inline-flex"><Link href="/imports?kind=stock"><Upload className="h-4 w-4" /> Cargar stock inicial</Link></Button>
               <Button variant="outline" size="sm" onClick={() => setBreaking((v) => !v)}><PackageOpen className="h-4 w-4" /> Abrir cajas</Button>
+              <Button variant="outline" size="sm" onClick={() => setAssembling((v) => !v)}><Boxes className="h-4 w-4" /> Armar combos</Button>
               <Button asChild size="sm"><Link href="/inventory/receive"><PackagePlus className="h-4 w-4" /> Ingreso de mercadería</Link></Button>
             </>
           )}
         </div>
       </div>
 
+      {assembling && warehouses && <AssembleKits warehouses={warehouses} defaultWarehouse={warehouseId || warehouses[0]?.id} onClose={() => setAssembling(false)} />}
       {breaking && warehouses && <BreakPack warehouses={warehouses} defaultWarehouse={warehouseId || warehouses[0]?.id} onClose={() => setBreaking(false)} />}
 
       <div className="flex flex-wrap items-center gap-3">
@@ -317,6 +321,98 @@ function BreakPack({ warehouses, defaultWarehouse, onClose }: { warehouses: { id
           </Button>
           {breakPack.data && !from && <p className="text-sm text-success">Listo: entraron {number(breakPack.data.units)} unidades sueltas.</p>}
           {breakPack.error && <p className="text-sm text-destructive">{breakPack.error.message}</p>}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+/**
+ * Armar combos por adelantado: usa los sobres sueltos que hay y abre solo las cajas que falten.
+ * Antes de confirmar muestra, sobre por sobre, de dónde sale cada uno.
+ */
+function AssembleKits({ warehouses, defaultWarehouse, onClose }: { warehouses: { id: string; name: string }[]; defaultWarehouse?: string; onClose: () => void }) {
+  const [warehouseId, setWarehouseId] = useState(defaultWarehouse ?? '');
+  const combos = useRecommendations().data?.combos ?? [];
+  const [kitId, setKitId] = useState('');
+  const [qty, setQty] = useState('1');
+  const kitVariantId = kitId || combos[0]?.variantId;
+  const n = Number(qty);
+  const valid = Number.isInteger(n) && n > 0;
+  const { data: plan, isFetching } = useAssemblyPlan({ warehouseId, kitVariantId, quantity: valid ? n : 0 });
+  const assemble = useAssembleKits();
+  const short = plan?.components.filter((c) => c.missing > 0) ?? [];
+  const toOpen = plan?.components.flatMap((c) => c.open) ?? [];
+
+  return (
+    <Card>
+      <CardHeader className="flex-row items-center">
+        <CardTitle>Armar combos</CardTitle>
+        <Button variant="ghost" size="sm" className="ml-auto" onClick={onClose}>Cerrar</Button>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <p className="text-sm text-muted-foreground">
+          Se usan primero los sobres sueltos y, si no alcanzan, el sistema abre solo las cajas que falten. Los combos armados quedan en stock y se reservan antes que los sobres cuando entra un pedido.
+        </p>
+        <div className="grid gap-3 sm:grid-cols-3">
+          <Field label="Depósito" htmlFor="ak-wh">
+            <Select id="ak-wh" value={warehouseId} onChange={(e) => setWarehouseId(e.target.value)}>
+              {warehouses.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+            </Select>
+          </Field>
+          <Field label="Combo" htmlFor="ak-kit">
+            <Select id="ak-kit" value={kitVariantId ?? ''} onChange={(e) => setKitId(e.target.value)}>
+              {combos.map((c) => <option key={c.variantId} value={c.variantId}>{c.name} ({c.presentation})</option>)}
+            </Select>
+          </Field>
+          <Field label="Cantidad a armar" htmlFor="ak-qty">
+            <Input id="ak-qty" inputMode="numeric" value={qty} onChange={(e) => setQty(e.target.value)} />
+          </Field>
+        </div>
+
+        {plan && valid && (
+          <div className="space-y-2 text-sm">
+            <p className="text-muted-foreground">
+              Ya armados: {number(plan.ready)} · Se pueden armar hasta {number(plan.max)} con lo que hay{isFetching ? '…' : ''}
+            </p>
+            <table className="w-full text-sm">
+              <thead className="text-left text-xs text-muted-foreground">
+                <tr>
+                  <th className="py-1 font-medium">Sobre</th>
+                  <th className="py-1 text-right font-medium">Lleva</th>
+                  <th className="py-1 text-right font-medium">De sueltos</th>
+                  <th className="py-1 pl-4 font-medium">Cajas que se abren</th>
+                </tr>
+              </thead>
+              <tbody>
+                {plan.components.map((c) => (
+                  <tr key={c.sku} className={cn('border-t', c.missing > 0 && 'text-destructive')}>
+                    <td className="py-1.5">{c.description} <span className="font-mono text-xs text-muted-foreground">{c.sku}</span></td>
+                    <td className="py-1.5 text-right tabular-nums">{number(c.needed)}</td>
+                    <td className="py-1.5 text-right tabular-nums">{number(c.fromLoose)}</td>
+                    <td className="py-1.5 pl-4">
+                      {c.open.map((o) => <div key={o.sku}>{number(o.packs)} × {o.description} <span className="font-mono text-xs text-muted-foreground">{o.sku}</span></div>)}
+                      {c.moveFrom.map((m) => <div key={m.sku}>Pasa {number(m.units)} de {m.sku}</div>)}
+                      {c.missing > 0 && <div className="font-medium">Faltan {number(c.missing)}</div>}
+                      {!c.open.length && !c.moveFrom.length && !c.missing && <span className="text-muted-foreground">—</span>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-3">
+          <Button
+            disabled={!kitVariantId || !valid || !plan || short.length > 0 || isFetching || assemble.isPending}
+            onClick={() => assemble.mutate({ warehouseId, kitVariantId: kitVariantId!, quantity: n })}
+          >
+            {valid ? `Armar ${n}${toOpen.length ? ` y abrir ${toOpen.reduce((s, o) => s + o.packs, 0)} caja${toOpen.reduce((s, o) => s + o.packs, 0) === 1 ? '' : 's'}` : ''}` : 'Armar combos'}
+          </Button>
+          {short.length > 0 && <p className="text-sm text-destructive">No alcanza aun abriendo cajas: bajá la cantidad o cargá mercadería.</p>}
+          {assemble.data && !assemble.isPending && <p className="text-sm text-success">Listo: se armaron {number(assemble.data.quantity)} × {assemble.data.kit}.</p>}
+          {assemble.error && <p className="text-sm text-destructive">{assemble.error.message}</p>}
         </div>
       </CardContent>
     </Card>
