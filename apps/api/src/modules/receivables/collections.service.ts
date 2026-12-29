@@ -36,7 +36,7 @@ export type Settings = typeof DEFAULT_SETTINGS;
 const CHARGE_INCLUDE = {
   allocations: { where: { payment: { cancelledAt: null } }, select: { amount: true } },
   order: { select: { id: true, number: true, withInvoice: true } },
-  notices: { select: { kind: true, status: true, createdAt: true, error: true }, orderBy: { createdAt: 'asc' as const } },
+  notices: { select: { kind: true, status: true, createdAt: true, error: true, decidedBy: true }, orderBy: { createdAt: 'asc' as const } },
 };
 
 type ChargeWithAllocs = { id: string; date: Date; dueDate: Date; total: unknown; cancelledAt: Date | null; allocations: { amount: unknown }[] };
@@ -130,6 +130,7 @@ export class CollectionsService {
         dueSoon: round2(balances.reduce((s, b) => s + b.dueSoon, 0)),
         daysBefore: settings.daysBefore,
         customers: balances.filter((b) => Math.abs(b.balance) > 0.005 || b.openCharges > 0),
+        awaitingApproval: [],
         payments: payments.map((p) => ({ ...paymentRow(p, users), customerId: p.customerId, customer: p.customer.tradeName ?? p.customer.legalName })),
       };
     });
@@ -222,7 +223,7 @@ export class CollectionsService {
           source: c.source === 'ORDER' ? 'ORDER' : 'MANUAL',
           description: c.description,
           order: c.order ? { id: c.order.id, number: c.order.number, withInvoice: c.order.withInvoice, invoice: invoiceByOrder.get(c.order.id) ?? null } : null,
-          notices: c.notices.map((n) => ({ kind: n.kind, status: n.status, at: n.createdAt.toISOString(), error: n.error })),
+          notices: c.notices.map((n) => ({ kind: n.kind, status: n.status, at: n.createdAt.toISOString(), error: n.error, decidedBy: n.decidedBy })),
         };
       });
       const paymentRows = payments.map((p) => paymentRow(p, users));

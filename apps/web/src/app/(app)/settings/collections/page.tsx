@@ -10,7 +10,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { useCollectionSettings, useSaveCollectionSettings } from '@/lib/collections';
 
 const OWNER_TEXT =
-  'Hola, te aviso desde SpiceOS: el cliente {{1}} tiene un saldo de ${{2}} por {{3}} que vence el {{4}}. Podés ver la cuenta en el sistema.';
+  'Hola, te aviso desde SpiceOS: el cliente {{1}} tiene un saldo de ${{2}} por {{3}} que vence el {{4}}. Si ya venció, el recordatorio al cliente sale cuando lo autorices en Cobranza o respondiendo este mensaje.';
 const CUSTOMER_TEXT =
   'Hola {{1}}, te recordamos que tenés un saldo pendiente de ${{2}} por {{3}}, con vencimiento el {{4}}. Si ya lo abonaste, desestimá este mensaje. ¡Muchas gracias!';
 
@@ -57,14 +57,14 @@ export default function CollectionSettingsPage() {
         <CardHeader>
           <CardTitle>Avisos por WhatsApp</CardTitle>
           <p className="text-sm text-muted-foreground">
-            Todos los días a las 9: te avisa a vos los días que elijas antes de cada vencimiento, y al vencer te avisa a vos y le manda un recordatorio al cliente. Cada aviso sale una sola vez.
+            Todos los días a las 9 les avisa a los autorizados (los usuarios con el permiso “Autorizar avisos de deuda a clientes” y su celular cargado en Usuarios y permisos, más el celular de abajo) los días que elijas antes de cada vencimiento y el día que vence. El recordatorio al cliente no sale solo: queda esperando hasta que uno de ustedes lo autorice en Cobranza o respondiendo el aviso por WhatsApp. Cada aviso sale una sola vez.
           </p>
         </CardHeader>
         <CardContent className="grid gap-3 sm:grid-cols-2">
           <label className="flex items-center gap-2 text-sm sm:col-span-2">
             <input type="checkbox" checked={v.remindersEnabled} onChange={(e) => setV({ ...v, remindersEnabled: e.target.checked })} /> Mandar los avisos automáticamente
           </label>
-          <Field label="Tu celular (para los avisos internos)" htmlFor="c-phone" hint="Con código de área, por ejemplo 11 2345-6789.">
+          <Field label="Otro celular para los avisos internos (opcional)" htmlFor="c-phone" hint="Los autorizados ya los reciben en el celular de su usuario. Con código de área, por ejemplo 11 2345-6789.">
             <Input id="c-phone" inputMode="tel" value={v.notifyPhone} onChange={(e) => setV({ ...v, notifyPhone: e.target.value })} />
           </Field>
           <Field label="Días de aviso antes del vencimiento" htmlFor="c-before">

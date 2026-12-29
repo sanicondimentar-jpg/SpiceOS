@@ -45,3 +45,12 @@ describe('cobranza', () => {
     expect(waNumber('123')).toBeNull();
   });
 });
+
+import { ownerPhones } from './collection-reminders.service';
+
+describe('avisos internos', () => {
+  it('manda a los autorizados y al celular de cobranza sin repetir', () => {
+    expect(ownerPhones('+54 9 11 5906-3462', ['11 5906-3462', '1159894229'])).toEqual(['5491159063462', '5491159894229']);
+    expect(ownerPhones(null, [])).toEqual([]);
+  });
+});

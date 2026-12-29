@@ -65,7 +65,7 @@ export const useSaveCollectionSettings = () =>
   useInvalidating((input: CollectionSettingsInput) => api<CollectionSettingsInput>('/collections/settings', { method: 'PUT', body: JSON.stringify(input) }));
 
 export const useRunReminders = () =>
-  useInvalidating(() => api<{ sent: number; failed: number; pending: string[] }>('/collections/reminders/run', { method: 'POST' }));
+  useInvalidating(() => api<{ sent: number; failed: number; awaiting: number; pending: string[] }>('/collections/reminders/run', { method: 'POST' }));
 
 export interface NewCollectionInput {
   date: string;
@@ -117,7 +117,22 @@ export const useUpdateCustomerCharge = () =>
 
 export const useCancelCustomerCharge = () => useInvalidating((id: string) => api<{ id: string }>(`/customer-charges/${id}/cancel`, { method: 'POST' }));
 
+/** Un autorizado aprueba el recordatorio de deuda al cliente: sale en el momento por WhatsApp. */
 export const useRemindCustomer = () => useInvalidating((id: string) => api<{ ok: boolean }>(`/customer-charges/${id}/remind`, { method: 'POST' }));
+/** Un autorizado decide no mandarle el recordatorio al cliente. */
+export const useRejectReminder = () => useInvalidating((id: string) => api<{ ok: boolean }>(`/customer-charges/${id}/remind/reject`, { method: 'POST' }));
+
+export const AUTHORIZE_PERMISSION = 'receivables.notice.authorize';
+
+/** Estado de un aviso en palabras. */
+export function noticeText(n: { status: string; at: string; error: string | null; decidedBy: string | null }) {
+  const when = new Date(n.at).toLocaleDateString('es-AR');
+  if (n.status === 'SENT') return `enviado ${when}${n.decidedBy ? ` (autorizó ${n.decidedBy})` : ''}`;
+  if (n.status === 'AWAITING_APPROVAL') return 'esperando autorización';
+  if (n.status === 'REJECTED') return `no se mandó (decidió ${n.decidedBy ?? 'un autorizado'}, ${when})`;
+  if (n.status === 'SKIPPED') return n.error ?? 'no se mandó';
+  return `no se pudo (${n.error})`;
+}
 
 /** "hace 3 días" / "vence en 5 días" / "vence hoy". */
 export function dueText(daysOverdue: number | null) {
