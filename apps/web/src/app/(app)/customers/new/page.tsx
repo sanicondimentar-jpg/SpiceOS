@@ -1,7 +1,8 @@
 'use client';
 
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { Suspense } from 'react';
 import { newCustomerSchema } from '@spiceos/contracts';
 import { AddressAndDeliveryFields, deliveryInitial, toAddress, toDays } from '@/components/crm/customer-fields';
 import { Button } from '@/components/ui/button';
@@ -10,17 +11,31 @@ import { Field, Select } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { usePriceLists } from '@/lib/catalog';
 import { useCreateCustomer } from '@/lib/crm';
+import { useUpdateProspect } from '@/lib/prospects';
 import { optNumber, optText, useZodForm } from '@/lib/form';
 
 const INDUSTRIES = ['Restaurante', 'Parrilla', 'Frigorífico', 'Panadería', 'Fábrica de alimentos', 'Distribuidor', 'Almacén', 'Dietética', 'Otro'];
 
 export default function NewCustomerPage() {
+  return (
+    <Suspense>
+      <NewCustomer />
+    </Suspense>
+  );
+}
+
+/** Desde Potenciales clientes ("Compró: pasarlo a Clientes") llega con ?lead= y los datos que ya tenía. */
+function NewCustomer() {
   const router = useRouter();
+  const params = useSearchParams();
+  const leadId = params.get('lead');
+  const pre = (k: string) => params.get(k) ?? '';
+  const markLead = useUpdateProspect();
   const { data: lists } = usePriceLists();
   const create = useCreateCustomer();
   const form = useZodForm(
     newCustomerSchema,
-    { legalName: '', tradeName: '', taxId: '', taxCondition: '', industry: '', phone: '', email: '', priceListId: '', paymentTermsDays: '0', creditLimit: '', ...deliveryInitial() },
+    { legalName: pre('legalName'), tradeName: '', taxId: '', taxCondition: '', industry: pre('industry'), phone: pre('phone'), email: pre('email'), priceListId: '', paymentTermsDays: '0', creditLimit: '', ...deliveryInitial(), ...(pre('street') && { street: pre('street') }), ...(pre('city') && { city: pre('city') }) },
     (v) => ({
       legalName: v.legalName.trim(),
       tradeName: optText(v.tradeName),
@@ -35,7 +50,7 @@ export default function NewCustomerPage() {
       priceListId: optText(v.priceListId),
       paymentTermsDays: optNumber(v.paymentTermsDays) ?? 0,
       creditLimit: optNumber(v.creditLimit),
-      source: 'manual',
+      source: leadId ? 'potencial' : 'manual',
       tags: [],
     }),
   );
@@ -46,6 +61,7 @@ export default function NewCustomerPage() {
     const data = form.validate();
     if (!data) return;
     const { id } = await create.mutateAsync(data);
+    if (leadId) await markLead.mutateAsync({ id: leadId, convertedCustomerId: id }).catch(() => undefined);
     router.push(`/customers/${id}`);
   };
 
@@ -53,7 +69,7 @@ export default function NewCustomerPage() {
     <form onSubmit={submit} className="mx-auto max-w-3xl space-y-4">
       <div className="flex items-center gap-3">
         <h1 className="text-2xl font-semibold">Nuevo cliente</h1>
-        <Link href="/customers" className="ml-auto text-sm text-muted-foreground hover:underline">Cancelar</Link>
+        <Link href={leadId ? `/prospects?id=${leadId}` : '/customers'} className="ml-auto text-sm text-muted-foreground hover:underline">Cancelar</Link>
       </div>
       <Card>
         <CardContent className="grid gap-4 p-5 sm:grid-cols-2">
@@ -72,7 +88,7 @@ export default function NewCustomerPage() {
           <Field label="Rubro" htmlFor="industry">
             <Select {...bind('industry')}>
               <option value="">Sin dato</option>
-              {INDUSTRIES.map((i) => <option key={i} value={i}>{i}</option>)}
+              {[...INDUSTRIES, ...(values.industry && !INDUSTRIES.includes(values.industry) ? [values.industry] : [])].map((i) => <option key={i} value={i}>{i}</option>)}
             </Select>
           </Field>
           <Field label="Teléfono o WhatsApp" htmlFor="phone" error={errors.phone} hint="Ej.: 011 15-4444-5555">

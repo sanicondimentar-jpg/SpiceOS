@@ -199,6 +199,11 @@ export class ConversationsService {
           ...(conv.assistantHandoff && conv.assistantHandoff !== MANUAL_PAUSE && { assistantHandoff: null, assistantHandoffAt: null }),
         },
       });
+      // Responderle a un potencial cliente cuenta como contacto: pasa a "Contactado" si estaba sin contactar.
+      if (conv.leadId && !conv.customerId) {
+        await tx.lead.updateMany({ where: { id: conv.leadId }, data: { lastContactAt: now } });
+        await tx.lead.updateMany({ where: { id: conv.leadId, status: 'NEW' }, data: { status: 'CONTACTED' } });
+      }
       scope.auditLog({ action: 'message.send', entityType: 'conversation', entityId: id, after: { messageId: m.id } });
       return { id: m.id, waMessageId: waId };
     });
@@ -227,7 +232,11 @@ export class ConversationsService {
         },
       });
       // Al vincular el chat a un cliente, el número queda en su ficha.
-      if (input.customerId && input.customerId !== c.customerId) await this.crm.attachPhone(tx, scope, input.customerId, c.waContactId, c.contactName);
+      if (input.customerId && input.customerId !== c.customerId) {
+        await this.crm.attachPhone(tx, scope, input.customerId, c.waContactId, c.contactName);
+        // El potencial cliente del chat ya es cliente.
+        if (c.leadId) await tx.lead.updateMany({ where: { id: c.leadId, status: { not: 'CONVERTED' } }, data: { status: 'CONVERTED', convertedCustomerId: input.customerId } });
+      }
       scope.auditLog({ action: 'conversation.update', entityType: 'conversation', entityId: id, before: { customerId: c.customerId, status: c.status }, after: input });
       return { id };
     });

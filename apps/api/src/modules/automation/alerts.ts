@@ -1,6 +1,6 @@
 /** Avisos automáticos: qué revisa el sistema todos los días y con qué umbral. */
 
-export const ALERT_KINDS = ['overdueDebt', 'lowStock', 'expiring', 'webOrders', 'staleQuotes', 'lapsedCustomers', 'expiringDocs'] as const;
+export const ALERT_KINDS = ['overdueDebt', 'lowStock', 'expiring', 'webOrders', 'staleQuotes', 'lapsedCustomers', 'expiringDocs', 'prospectFollowUp'] as const;
 export type AlertKind = (typeof ALERT_KINDS)[number];
 
 export interface AlertSetting {
@@ -26,6 +26,7 @@ export const DEFAULT_ALERT_SETTINGS: AlertSettings = {
   staleQuotes: { enabled: true, value: 2 },
   lapsedCustomers: { enabled: true },
   expiringDocs: { enabled: true, value: 30 },
+  prospectFollowUp: { enabled: true },
 };
 
 /** Mezcla lo guardado con los valores por defecto y acota los parámetros (lo guardado puede ser viejo o inválido). */

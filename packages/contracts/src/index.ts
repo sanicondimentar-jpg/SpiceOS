@@ -11,3 +11,4 @@ export * from './collections';
 export * from './documents';
 export * from './staff';
 export * from './portal';
+export * from './prospects';
