@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
-  BarChart3, Bot, Boxes, ClipboardList, FileText, Tags, Upload, LayoutDashboard, Menu, MessageCircle, Package, Receipt, Settings, ShoppingCart, Truck, Users, Wallet, Workflow, Target,
+  BarChart3, Bot, Boxes, ClipboardList, FileText, Tags, Upload, LayoutDashboard, Menu, MessageCircle, Package, Receipt, Settings, ShoppingCart, Truck, UserPlus, Users, Wallet, Workflow, Target,
 } from 'lucide-react';
 import { InstallAppButton } from './pwa';
 import { usePendingReceipts } from '@/lib/receipts';
@@ -16,6 +16,7 @@ export const NAV = [
   { href: '/', label: 'Inicio', icon: LayoutDashboard },
   { href: '/inbox', label: 'WhatsApp', icon: MessageCircle, perm: 'messaging.conversation.read' },
   { href: '/customers', label: 'Clientes', icon: Users, perm: 'crm.customer.read' },
+  { href: '/prospects', label: 'Potenciales clientes', icon: UserPlus, perm: 'sales.opportunity.read' },
   { href: '/sales', label: 'Ventas', icon: Target, perm: 'sales.opportunity.read' },
   { href: '/orders', label: 'Pedidos', icon: ShoppingCart, perm: 'orders.order.read' },
   { href: '/products', label: 'Productos', icon: Package, perm: 'catalog.product.read' },

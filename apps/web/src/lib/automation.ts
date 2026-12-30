@@ -41,6 +41,7 @@ export const ALERT_INFO: Record<AlertKind, { title: string; description: string;
     param: { label: (v) => `${v} días antes de vencer`, unit: 'días', min: 1, max: 30 },
   },
   lapsedCustomers: { title: 'Clientes que dejaron de comprar', description: 'Pasó bastante más de lo que suelen tardar entre pedido y pedido.' },
+  prospectFollowUp: { title: 'Potenciales clientes para contactar', description: 'Potenciales clientes con el próximo contacto para hoy o atrasado.' },
   expiringDocs: {
     title: 'Documentos por vencer',
     description: 'Certificados y documentos con fecha de vencimiento en Documentos.',
@@ -48,7 +49,7 @@ export const ALERT_INFO: Record<AlertKind, { title: string; description: string;
   },
 };
 
-export const ALERT_ORDER: AlertKind[] = ['overdueDebt', 'lowStock', 'expiring', 'webOrders', 'staleQuotes', 'lapsedCustomers', 'expiringDocs'];
+export const ALERT_ORDER: AlertKind[] = ['overdueDebt', 'lowStock', 'expiring', 'webOrders', 'staleQuotes', 'lapsedCustomers', 'prospectFollowUp', 'expiringDocs'];
 
 /** Avisos del día. Se refrescan cada 5 minutos para la campanita. */
 export const useAlerts = () =>

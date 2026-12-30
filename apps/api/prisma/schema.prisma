@@ -439,24 +439,33 @@ enum ActivityType {
 model Lead {
   id           String     @id @default(uuid()) @db.Uuid
   tenantId     String     @map("tenant_id") @db.Uuid
-  name         String
+  name         String // negocio (o la persona, si no hay nombre de negocio)
   company      String?
+  contactName  String?    @map("contact_name") // con quién se habla
   phone        String?
   email        String?    @db.Citext
-  source       String // whatsapp, web, feria
+  industry     String? // rubro: rotisería, pizzería, almacén...
+  zone         String? // zona o localidad
+  address      String?
+  source       String // whatsapp, web, feria, manual, referido
   status       LeadStatus @default(NEW)
   ownerId      String?    @map("owner_id") @db.Uuid
   score        Int? // 0-100, calculado por IA
   notes        String?
+  nextContactAt DateTime? @map("next_contact_at") @db.Date
+  lastContactAt DateTime? @map("last_contact_at") @db.Timestamptz
   convertedCustomerId String? @map("converted_customer_id") @db.Uuid
   createdAt    DateTime   @default(now()) @map("created_at") @db.Timestamptz
+  createdBy    String?    @map("created_by") @db.Uuid
   updatedAt    DateTime   @updatedAt @map("updated_at") @db.Timestamptz
 
   @@index([tenantId, status])
   @@index([tenantId, phone])
+  @@index([tenantId, nextContactAt])
   @@map("leads")
 }
 
+// En pantalla: Sin contactar, Contactado, Interesado (QUALIFIED), Ya compró (CONVERTED), Descartado.
 enum LeadStatus {
   NEW
   CONTACTED

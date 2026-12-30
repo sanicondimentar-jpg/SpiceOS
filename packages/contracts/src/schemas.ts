@@ -370,5 +370,6 @@ export const alertSettingsSchema = z.object({
   staleQuotes: alertSettingSchema,
   lapsedCustomers: alertSettingSchema,
   expiringDocs: alertSettingSchema,
+  prospectFollowUp: alertSettingSchema.default({ enabled: true }),
 });
 export type AlertSettingsInput = z.infer<typeof alertSettingsSchema>;

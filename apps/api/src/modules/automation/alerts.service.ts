@@ -56,6 +56,7 @@ export class AlertsService {
       staleQuotes: perms.has(PERMISSIONS.sales.quoteRead),
       lapsedCustomers: perms.has(PERMISSIONS.crm.customerRead) && perms.has(PERMISSIONS.analytics.executive),
       expiringDocs: perms.has(PERMISSIONS.documents.read),
+      prospectFollowUp: perms.has(PERMISSIONS.sales.opportunityRead),
     };
     const on = (k: AlertKind) => settings[k].enabled && allowed[k];
     const out: Alert[] = [];
@@ -160,6 +161,26 @@ export class AlertsService {
             title: `Presupuesto sin respuesta: ${q.customer}`,
             detail: `${q.number} · ${money(q.total)} · vence ${q.days_left === 0 ? 'hoy' : `en ${q.days_left} días`}`,
             link: `/sales/quotes/${q.id}`,
+          });
+        }
+      }
+
+      if (on('prospectFollowUp')) {
+        // Potenciales clientes con el próximo contacto para hoy o atrasado (fecha de Argentina).
+        const rows = await tx.$queryRaw<{ id: string; name: string; industry: string | null; zone: string | null; phone: string | null; days_late: number }[]>`
+          SELECT l.id, l.name, l.industry, l.zone, l.phone, ((now() AT TIME ZONE 'America/Argentina/Buenos_Aires')::date - l.next_contact_at)::int AS days_late
+          FROM leads l
+          WHERE l.status IN ('NEW', 'CONTACTED', 'QUALIFIED') AND l.next_contact_at IS NOT NULL
+            AND l.next_contact_at <= (now() AT TIME ZONE 'America/Argentina/Buenos_Aires')::date
+          ORDER BY l.next_contact_at
+          LIMIT 20`;
+        for (const r of rows) {
+          out.push({
+            kind: 'prospectFollowUp',
+            severity: r.days_late > 7 ? 'medium' : 'low',
+            title: `Contactar a ${r.name}`,
+            detail: [r.days_late === 0 ? 'Quedó para hoy' : `Quedó para hace ${r.days_late} días`, r.industry, r.zone, r.phone].filter(Boolean).join(' · '),
+            link: `/prospects?id=${r.id}`,
           });
         }
       }
