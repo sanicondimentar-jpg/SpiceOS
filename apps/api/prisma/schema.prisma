@@ -1508,9 +1508,10 @@ model CollectionNotice {
   tenantId  String   @map("tenant_id") @db.Uuid
   chargeId  String   @map("charge_id") @db.Uuid
   kind      String
-  status    String // SENT, FAILED, SKIPPED
+  status    String // SENT, FAILED, SKIPPED, AWAITING_APPROVAL (aviso al cliente sin autorizar), REJECTED
   toPhone   String?  @map("to_phone")
   error     String?
+  decidedBy String?  @map("decided_by") // quién autorizó o descartó el aviso al cliente
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
 
   charge CustomerCharge @relation(fields: [chargeId], references: [id], onDelete: Cascade)

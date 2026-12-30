@@ -45,9 +45,10 @@ export class CollectionsController {
   /** from/to: "2026-11-01" (por defecto, el mes en curso). */
   @Get('collections')
   @RequirePermissions(READ)
-  summary(@Query('from') from?: string, @Query('to') to?: string) {
+  async summary(@Query('from') from?: string, @Query('to') to?: string) {
     if ((from && !DAY.test(from)) || (to && !DAY.test(to))) throw new BusinessRuleError('Fechas con formato AAAA-MM-DD');
-    return this.collections.summary(from, to);
+    const [summary, awaitingApproval] = await Promise.all([this.collections.summary(from, to), this.reminders.awaitingApproval()]);
+    return { ...summary, awaitingApproval };
   }
 
   @Get('collections/settings')
@@ -94,11 +95,20 @@ export class CollectionsController {
     return this.collections.cancelCharge(id);
   }
 
+  /** Un autorizado aprueba el recordatorio de deuda al cliente y sale por WhatsApp. */
   @Post('customer-charges/:id/remind')
   @HttpCode(200)
-  @RequirePermissions(WRITE, PERMISSIONS.messaging.send)
+  @RequirePermissions(PERMISSIONS.receivables.authorize)
   remind(@Param('id', ParseUUIDPipe) id: string) {
-    return this.reminders.remindCustomer(id);
+    return this.reminders.approveCustomerNotice(id);
+  }
+
+  /** Un autorizado decide no mandarle el recordatorio al cliente. */
+  @Post('customer-charges/:id/remind/reject')
+  @HttpCode(200)
+  @RequirePermissions(PERMISSIONS.receivables.authorize)
+  rejectRemind(@Param('id', ParseUUIDPipe) id: string) {
+    return this.reminders.rejectCustomerNotice(id);
   }
 
   /** multipart: file (comprobante, opcional), date, cashAmount, accountAmount, accountMethod, reference, notes, collectedBy, chargeIds, orderId. */

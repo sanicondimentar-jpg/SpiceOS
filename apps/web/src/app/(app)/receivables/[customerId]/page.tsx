@@ -17,7 +17,9 @@ import {
   CHARGE_STATUS_LABEL,
   CHARGE_STATUS_TONE,
   CUSTOMER_PAYMENT_METHOD_LABEL,
+  AUTHORIZE_PERMISSION,
   NOTICE_LABEL,
+  noticeText,
   day,
   dueText,
   today,
@@ -27,6 +29,7 @@ import {
   useCreateCustomerCharge,
   useCreateCustomerPayment,
   useCustomerAccount,
+  useRejectReminder,
   useRemindCustomer,
   useUpdateCustomerCharge,
 } from '@/lib/collections';
@@ -70,7 +73,8 @@ function Account() {
   const { data, isLoading, error } = useCustomerAccount(customerId);
   const { data: me } = useMe();
   const canWrite = !!me?.permissions.includes('receivables.payment.write');
-  const canMessage = canWrite && !!me?.permissions.includes('messaging.message.send');
+  // Mandarle un aviso de deuda al cliente lo aprueba solo un autorizado (hoy, los dueños).
+  const canMessage = !!me?.permissions.includes(AUTHORIZE_PERMISSION);
   const [selected, setSelected] = useState<Set<string> | null>(null);
   const [paying, setPaying] = useState(!!forOrder);
   const [addingCharge, setAddingCharge] = useState(false);
@@ -227,12 +231,14 @@ function ChargeRow({ c, canWrite, canMessage, checked, onToggle }: { c: Customer
   const update = useUpdateCustomerCharge();
   const cancel = useCancelCustomerCharge();
   const remind = useRemindCustomer();
+  const reject = useRejectReminder();
+  const awaiting = c.notices.some((n) => n.kind === 'CUSTOMER_DUE' && n.status === 'AWAITING_APPROVAL');
   const [editing, setEditing] = useState(false);
   const [due, setDue] = useState(c.dueDate);
   const open = c.status === 'UNPAID' || c.status === 'PARTIAL';
   const cancelled = c.status === 'CANCELLED';
   const overdue = open && (c.daysOverdue ?? -1) > 0;
-  const err = update.error?.message ?? cancel.error?.message ?? remind.error?.message;
+  const err = update.error?.message ?? cancel.error?.message ?? remind.error?.message ?? reject.error?.message;
   return (
     <tr className={cn('border-b align-top last:border-0', cancelled && 'text-muted-foreground line-through', checked && 'bg-primary/5')}>
       {canWrite && (
@@ -245,8 +251,12 @@ function ChargeRow({ c, canWrite, canMessage, checked, onToggle }: { c: Customer
           {c.order ? (c.order.invoice ?? (c.order.withInvoice ? 'Con factura (sin emitir)' : 'Sin factura')) : 'Cargada a mano'}
         </div>
         {c.notices.map((n) => (
-          <div key={n.kind} className={cn('text-xs', n.status === 'FAILED' ? 'text-destructive' : 'text-muted-foreground')} title={n.error ?? undefined}>
-            {NOTICE_LABEL[n.kind] ?? n.kind}: {n.status === 'SENT' ? `enviado ${new Date(n.at).toLocaleDateString('es-AR')}` : n.status === 'SKIPPED' ? n.error : `no se pudo (${n.error})`}
+          <div
+            key={n.kind}
+            className={cn('text-xs', n.status === 'FAILED' ? 'text-destructive' : n.status === 'AWAITING_APPROVAL' ? 'font-medium text-warning' : 'text-muted-foreground')}
+            title={n.error ?? undefined}
+          >
+            {NOTICE_LABEL[n.kind] ?? n.kind}: {noticeText(n)}
           </div>
         ))}
       </td>
@@ -268,21 +278,26 @@ function ChargeRow({ c, canWrite, canMessage, checked, onToggle }: { c: Customer
       <td className="px-4 py-2 text-right font-medium tabular-nums">{cancelled ? '—' : money(c.balance)}</td>
       <td className="px-4 py-2"><Badge tone={overdue ? 'bad' : CHARGE_STATUS_TONE[c.status]}>{overdue ? 'Vencida' : CHARGE_STATUS_LABEL[c.status]}</Badge></td>
       <td className="px-4 py-2 text-right">
-        {canWrite && !cancelled && (
+        {(canWrite || canMessage) && !cancelled && (
           <div className="flex flex-wrap justify-end gap-1">
             {open && canMessage && (
               <Button
                 size="sm"
-                variant="ghost"
+                variant={awaiting ? 'default' : 'ghost'}
                 disabled={remind.isPending}
-                title="Le manda al cliente un recordatorio por WhatsApp"
-                onClick={() => confirm('¿Mandarle al cliente un recordatorio de pago por WhatsApp?') && remind.mutate(c.id)}
+                title="Autorizás que le llegue al cliente el recordatorio de deuda por WhatsApp"
+                onClick={() => confirm('¿Autorizás mandarle al cliente el recordatorio de deuda por WhatsApp?') && remind.mutate(c.id)}
               >
-                <MessageCircle className="h-4 w-4" /> {remind.isSuccess ? 'Enviado' : 'Recordar'}
+                <MessageCircle className="h-4 w-4" /> {remind.isSuccess ? 'Enviado' : awaiting ? 'Autorizar aviso' : 'Recordar'}
               </Button>
             )}
-            {open && !editing && <Button size="sm" variant="ghost" onClick={() => setEditing(true)}>Cambiar vencimiento</Button>}
-            {c.paid <= 0.005 && (
+            {awaiting && canMessage && (
+              <Button size="sm" variant="ghost" disabled={reject.isPending} onClick={() => confirm('¿No mandarle el recordatorio a este cliente?') && reject.mutate(c.id)}>
+                No mandar
+              </Button>
+            )}
+            {open && canWrite && !editing && <Button size="sm" variant="ghost" onClick={() => setEditing(true)}>Cambiar vencimiento</Button>}
+            {canWrite && c.paid <= 0.005 && (
               <Button
                 size="sm"
                 variant="ghost"

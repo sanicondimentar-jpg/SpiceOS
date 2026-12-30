@@ -1,12 +1,13 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { randomUUID } from 'node:crypto';
-import { ALL_PERMISSIONS } from '@spiceos/contracts';
+import { ALL_PERMISSIONS, PERMISSIONS } from '@spiceos/contracts';
 import { BusinessRuleError, NotFoundError } from '../../shared/domain/errors';
 import { round2 } from '../../shared/domain/money';
 import { SystemPrismaService, type Tx } from '../../shared/prisma/prisma.service';
 import { isScheduler } from '../../shared/process-role';
 import { RequestContextStore } from '../../shared/tenancy/request-context';
+import { normalizeStaffPhone, samePhone } from '../../shared/staff/staff-phone';
 import { UnitOfWork } from '../../shared/unit-of-work';
 import { WhatsappClient } from '../messaging/whatsapp.client';
 import { asDate, daysBetween, dueNotices, shortDay, todayAr, waNumber } from './collection-math';
@@ -27,10 +28,17 @@ interface OpenItem {
   done: Set<string>;
 }
 
+/** El aviso al cliente quedó esperando que lo apruebe un autorizado. */
+export const AWAITING = 'AWAITING_APPROVAL';
+/** Estados con los que un aviso ya no se vuelve a mandar ni a pedir solo. */
+const SETTLED = ['SENT', 'SKIPPED', AWAITING, 'REJECTED'];
+
 /**
  * Avisos de cobranza por WhatsApp, todos los días a las 9 (hora argentina):
- * - a quien cobra (Nacho), los días configurados antes del vencimiento (10);
- * - al vencer, a quien cobra y al cliente.
+ * - a los autorizados (quienes tienen "Autorizar avisos de deuda", hoy Nacho y Francisco, más el
+ *   celular de Configuración → Cobranza), los días configurados antes del vencimiento (10) y al vencer;
+ * - al cliente, recién cuando uno de los autorizados lo aprueba (pedido de Nacho, 29/12/2026): al vencer
+ *   el recordatorio queda "esperando autorización" en Cobranza y en el aviso a los autorizados.
  * Cada aviso sale una sola vez por deuda; si falla se reintenta al día siguiente.
  * Fuera de la ventana de 24 h de Meta solo se puede escribir con una plantilla aprobada.
  */
@@ -56,64 +64,137 @@ export class CollectionRemindersService {
     }
   }
 
-  /** Corre los avisos del día para la empresa actual (también desde el botón "Mandar avisos ahora"). */
-  async run(): Promise<{ sent: number; failed: number; pending: string[] }> {
-    const { settings, items } = await this.uow.read(async (tx) => ({ settings: await this.collections.settings(tx), items: await this.openItems(tx) }));
+  /** Corre los avisos del día para la empresa actual (también desde el botón "Mandar avisos de hoy"). */
+  async run(): Promise<{ sent: number; failed: number; awaiting: number; pending: string[] }> {
+    const { settings, items, recipients } = await this.uow.read(async (tx) => ({
+      settings: await this.collections.settings(tx),
+      items: await this.openItems(tx),
+      recipients: await this.authorizers(tx),
+    }));
     const pending: string[] = [];
-    if (!settings.remindersEnabled) return { sent: 0, failed: 0, pending: ['Los avisos automáticos están apagados'] };
+    if (!settings.remindersEnabled) return { sent: 0, failed: 0, awaiting: 0, pending: ['Los avisos automáticos están apagados'] };
     const connected = await this.uow.read((tx) => tx.whatsappAccount.count({ where: { connectedAt: { not: null } } }));
-    if (!connected) return { sent: 0, failed: 0, pending: ['WhatsApp no está conectado'] };
-    if (!settings.notifyPhone) pending.push('Falta el teléfono para avisos en Configuración → Cobranza');
+    if (!connected) return { sent: 0, failed: 0, awaiting: 0, pending: ['WhatsApp no está conectado'] };
+    const phones = ownerPhones(settings.notifyPhone, recipients);
+    if (!phones.length) pending.push('Nadie recibe los avisos: cargá el celular de los autorizados en Configuración → Usuarios y permisos, o en Configuración → Cobranza');
     const today = asDate(todayAr());
     let sent = 0;
     let failed = 0;
+    let awaiting = 0;
     for (const item of items) {
       for (const kind of dueNotices(item.dueDate, today, settings.daysBefore)) {
         if (item.done.has(kind)) continue;
-        const toCustomer = kind === 'CUSTOMER_DUE';
-        const phone = toCustomer ? item.phone : settings.notifyPhone;
-        if (!phone) {
-          if (toCustomer) await this.record(item.id, kind, 'SKIPPED', null, 'El cliente no tiene teléfono');
+        if (kind === 'CUSTOMER_DUE') {
+          // No sale solo: espera que un autorizado lo apruebe (en Cobranza o respondiendo por WhatsApp).
+          await this.record(item.id, kind, item.phone ? AWAITING : 'SKIPPED', item.phone, item.phone ? null : 'El cliente no tiene teléfono');
+          if (item.phone) awaiting++;
           continue;
         }
-        try {
-          await this.send(settings, phone, toCustomer ? customerMessage(item, today) : ownerMessage(item, today, kind), toCustomer ? item.customerId : null);
-          await this.record(item.id, kind, 'SENT', phone, null);
-          sent++;
-        } catch (e) {
-          await this.record(item.id, kind, 'FAILED', phone, (e as Error).message);
-          failed++;
+        if (!phones.length) continue;
+        const errors: string[] = [];
+        for (const phone of phones) {
+          try {
+            await this.send(settings, phone, ownerMessage(item, today, kind), null);
+          } catch (e) {
+            errors.push(`${phone}: ${(e as Error).message}`);
+          }
         }
+        const ok = errors.length < phones.length;
+        await this.record(item.id, kind, ok ? 'SENT' : 'FAILED', phones.join(', '), errors.length ? errors.join(' · ') : null);
+        if (ok) sent++;
+        else failed++;
       }
     }
-    if (sent || failed) this.logger.log(`Avisos de cobranza: ${sent} enviados, ${failed} con error`);
-    return { sent, failed, pending };
+    if (sent || failed || awaiting) this.logger.log(`Avisos de cobranza: ${sent} enviados, ${failed} con error, ${awaiting} esperando autorización`);
+    return { sent, failed, awaiting, pending };
   }
 
-  /** Recordatorio al cliente a pedido (botón en la cuenta del cliente). */
-  async remindCustomer(chargeId: string) {
-    const { settings, item } = await this.uow.read(async (tx) => ({
+  /**
+   * Un autorizado aprueba el recordatorio al cliente (el que quedó esperando al vencer, o uno a pedido desde
+   * la cuenta del cliente) y sale en el momento. Solo con el permiso "Autorizar avisos de deuda".
+   */
+  async approveCustomerNotice(chargeId: string) {
+    this.assertCanAuthorize();
+    const { settings, item, waiting } = await this.uow.read(async (tx) => ({
       settings: await this.collections.settings(tx),
       item: (await this.openItems(tx, chargeId))[0],
+      waiting: await tx.collectionNotice.findFirst({ where: { chargeId, kind: 'CUSTOMER_DUE', status: { in: [AWAITING, 'FAILED'] } }, select: { id: true } }),
     }));
     if (!item) throw new NotFoundError('Deuda con saldo', chargeId);
     if (!item.phone) throw new BusinessRuleError('El cliente no tiene teléfono en la ficha');
+    const kind = waiting ? 'CUSTOMER_DUE' : 'CUSTOMER_MANUAL';
+    const by = await this.actorName();
     try {
       await this.send(settings, item.phone, customerMessage(item, asDate(todayAr())), item.customerId);
     } catch (e) {
+      if (waiting) await this.record(item.id, kind, 'FAILED', item.phone, (e as Error).message, false, by);
       throw new BusinessRuleError((e as Error).message);
     }
-    await this.record(item.id, 'CUSTOMER_MANUAL', 'SENT', item.phone, null, true);
-    return { ok: true };
+    await this.record(item.id, kind, 'SENT', item.phone, null, !waiting, by);
+    return { ok: true, customer: item.customer, balance: item.balance, label: item.label };
   }
 
-  private async openItems(tx: Tx, chargeId?: string): Promise<OpenItem[]> {
+  /** Un autorizado decide no mandarle el recordatorio al cliente: deja de figurar como pendiente. */
+  async rejectCustomerNotice(chargeId: string) {
+    this.assertCanAuthorize();
+    const by = await this.actorName();
+    const ctx = RequestContextStore.get();
+    return this.uow.run(async (tx, scope) => {
+      const n = await tx.collectionNotice.findFirst({ where: { chargeId, kind: 'CUSTOMER_DUE', status: { in: [AWAITING, 'FAILED'] } } });
+      if (!n) throw new NotFoundError('Aviso esperando autorización', chargeId);
+      await tx.collectionNotice.update({ where: { id: n.id }, data: { status: 'REJECTED', decidedBy: by, error: null, createdAt: new Date() } });
+      scope.auditLog({ action: 'collection_notice.reject', entityType: 'customer_charge', entityId: chargeId, after: { by: ctx.actor } });
+      return { ok: true };
+    });
+  }
+
+  /** Recordatorios al cliente que esperan autorización (para Cobranza y el asistente interno). */
+  awaitingApproval() {
+    return this.uow.read(async (tx) => {
+      const rows = await tx.collectionNotice.findMany({
+        where: { kind: 'CUSTOMER_DUE', status: AWAITING, charge: { cancelledAt: null } },
+        orderBy: { createdAt: 'asc' },
+        select: { chargeId: true, createdAt: true },
+      });
+      if (!rows.length) return [];
+      const items = new Map((await this.openItems(tx, rows.map((r) => r.chargeId))).map((i) => [i.id, i]));
+      return rows
+        .filter((r) => items.has(r.chargeId))
+        .map((r) => {
+          const i = items.get(r.chargeId)!;
+          return { chargeId: i.id, customerId: i.customerId, customer: i.customer, phone: i.phone, label: i.label, balance: i.balance, dueDate: i.dueDate.toISOString().slice(0, 10), since: r.createdAt.toISOString() };
+        });
+    });
+  }
+
+  private assertCanAuthorize() {
+    if (!RequestContextStore.get().permissions.has(PERMISSIONS.receivables.authorize)) {
+      throw new BusinessRuleError('Solo los autorizados (hoy Nacho y Francisco) pueden aprobar el aviso de deuda a un cliente');
+    }
+  }
+
+  private async actorName() {
+    const ctx = RequestContextStore.get();
+    const u = await this.uow.read((tx) => tx.user.findFirst({ where: { id: ctx.onBehalfOf ?? ctx.userId }, select: { fullName: true } }));
+    return u?.fullName ?? ctx.actor;
+  }
+
+  /** Usuarios activos con permiso para autorizar y celular cargado: reciben los avisos internos. */
+  private async authorizers(tx: Tx): Promise<string[]> {
+    const members = await tx.membership.findMany({
+      where: { isActive: true, user: { isActive: true, phone: { not: null } }, role: { permissions: { some: { permissionKey: PERMISSIONS.receivables.authorize } } } },
+      select: { user: { select: { phone: true } } },
+    });
+    return members.map((m) => m.user.phone!).filter(Boolean);
+  }
+
+  private async openItems(tx: Tx, chargeId?: string | string[]): Promise<OpenItem[]> {
     const rows = await tx.customerCharge.findMany({
-      where: { cancelledAt: null, ...(chargeId && { id: chargeId }) },
+      where: { cancelledAt: null, ...(chargeId && { id: Array.isArray(chargeId) ? { in: chargeId } : chargeId }) },
       include: {
         allocations: { where: { payment: { cancelledAt: null } }, select: { amount: true } },
         customer: { select: { legalName: true, tradeName: true, phone: true } },
-        notices: { where: { status: { in: ['SENT', 'SKIPPED'] } }, select: { kind: true } },
+        notices: { where: { status: { in: SETTLED } }, select: { kind: true } },
       },
     });
     return rows
@@ -171,10 +252,10 @@ export class CollectionRemindersService {
     });
   }
 
-  private async record(chargeId: string, kind: string, status: string, toPhone: string | null, error: string | null, append = false) {
+  private async record(chargeId: string, kind: string, status: string, toPhone: string | null, error: string | null, append = false, decidedBy: string | null = null) {
     const ctx = RequestContextStore.get();
     await this.uow.run(async (tx) => {
-      const data = { status, toPhone, error: error?.slice(0, 500) ?? null, createdAt: new Date() };
+      const data = { status, toPhone, error: error?.slice(0, 500) ?? null, decidedBy, createdAt: new Date() };
       if (append) await tx.collectionNotice.deleteMany({ where: { chargeId, kind } });
       await tx.collectionNotice.upsert({
         where: { chargeId_kind: { chargeId, kind } },
@@ -183,12 +264,18 @@ export class CollectionRemindersService {
       });
     });
   }
+
 }
 
 function ownerMessage(item: OpenItem, today: Date, kind: string) {
   const days = daysBetween(today, item.dueDate);
   const when = kind === 'OWNER_BEFORE' ? `vence el ${shortDay(item.dueDate)} (en ${days} ${days === 1 ? 'día' : 'días'})` : days === 0 ? 'vence hoy' : `venció el ${shortDay(item.dueDate)}`;
-  const tail = kind === 'OWNER_DUE' ? (item.phone ? ' Le mandamos el recordatorio al cliente.' : ' El cliente no tiene teléfono cargado.') : '';
+  const tail =
+    kind === 'OWNER_DUE'
+      ? item.phone
+        ? ` El recordatorio al cliente espera autorización: aprobalo en SpiceOS (Cobranza) o respondé acá "autorizo el aviso a ${item.customer}".`
+        : ' El cliente no tiene teléfono cargado.'
+      : '';
   return {
     text: `Cobranza: ${item.customer} debe ${money(item.balance)} del ${item.label}, que ${when}.${tail}`,
     template: 'owner' as const,
@@ -220,4 +307,14 @@ function ctxFor(tenantId: string) {
     maxDiscount: 0,
     correlationId: randomUUID(),
   };
+}
+
+/** Celulares que reciben los avisos internos: los autorizados y el de Configuración → Cobranza, sin repetir. */
+export function ownerPhones(notifyPhone: string | null, authorizers: string[]): string[] {
+  const out: string[] = [];
+  for (const raw of [...authorizers, ...(notifyPhone ? [notifyPhone] : [])]) {
+    const p = normalizeStaffPhone(raw) ?? waNumber(raw);
+    if (p && !out.some((x) => samePhone(x, p))) out.push(p);
+  }
+  return out;
 }

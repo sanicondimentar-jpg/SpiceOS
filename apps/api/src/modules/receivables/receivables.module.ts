@@ -10,6 +10,6 @@ import { ReceivablesAiTools } from './receivables.tools';
   imports: [MessagingModule],
   controllers: [CollectionsController],
   providers: [ReceivablesAiTools, CollectionsService, CollectionRemindersService],
-  exports: [CollectionsService],
+  exports: [CollectionsService, CollectionRemindersService],
 })
 export class ReceivablesModule {}

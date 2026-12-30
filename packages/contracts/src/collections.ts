@@ -91,7 +91,7 @@ export interface CustomerChargeRow {
   source: 'ORDER' | 'MANUAL';
   description: string | null;
   order: { id: string; number: string; withInvoice: boolean; invoice: string | null } | null;
-  notices: { kind: string; status: string; at: string; error: string | null }[];
+  notices: { kind: string; status: string; at: string; error: string | null; decidedBy: string | null }[];
 }
 
 export interface CustomerPaymentRow {
@@ -151,7 +151,20 @@ export interface CollectionsSummary {
   dueSoon: number;
   daysBefore: number;
   customers: CustomerBalance[];
+  /** Recordatorios al cliente que esperan que un autorizado los apruebe. */
+  awaitingApproval: NoticeAwaitingApproval[];
   payments: (CustomerPaymentRow & { customerId: string; customer: string })[];
+}
+
+export interface NoticeAwaitingApproval {
+  chargeId: string;
+  customerId: string;
+  customer: string;
+  phone: string | null;
+  label: string;
+  balance: number;
+  dueDate: string;
+  since: string;
 }
 
 /** Deuda vencida de un cliente: se muestra al armar un pedido y frena la entrega hasta regularizar. */

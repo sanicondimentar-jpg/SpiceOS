@@ -12,6 +12,7 @@ import { InvoicingService } from '../invoicing/invoicing.service';
 import { ConversationsService, MANUAL_PAUSE } from '../messaging/conversations.service';
 import { OrdersService, ACTIVE_STATUSES } from '../orders/orders.service';
 import { SupplierAccountsService } from '../purchasing/supplier-accounts.service';
+import { CollectionRemindersService } from '../receivables/collection-reminders.service';
 import { CollectionsService } from '../receivables/collections.service';
 import { money } from '../sales-assistant/domain/assistant';
 import { AiOrdersService } from './ai-orders.service';
@@ -67,6 +68,7 @@ export class StaffTools {
     private readonly invoicing: InvoicingService,
     private readonly suppliers: SupplierAccountsService,
     private readonly collections: CollectionsService,
+    private readonly reminders: CollectionRemindersService,
     private readonly conversations: ConversationsService,
     private readonly aiOrders: AiOrdersService,
   ) {
@@ -183,6 +185,36 @@ export class StaffTools {
         permissions: [PERMISSIONS.messaging.send],
         prepare: (i) => this.prepareMessage(i),
         run: (i) => this.sendMessage(i),
+      },
+
+      // ─────────────── Avisos de deuda a clientes (los aprueba un autorizado) ───────────────
+      {
+        def: tool(
+          'avisos_deuda_pendientes',
+          'Recordatorios de deuda a clientes que esperan autorización (vencieron y todavía nadie aprobó mandárselos).',
+          obj({}),
+        ),
+        permissions: [PERMISSIONS.receivables.authorize],
+        run: () => this.pendingNotices(),
+      },
+      {
+        def: tool(
+          'autorizar_aviso_deuda',
+          'DELICADA: prepara el recordatorio de deuda por WhatsApp a un cliente (no lo manda). Usalo cuando autoriza el aviso ("autorizo el aviso a X", o "sí" al aviso de vencimiento). Indicá el nombre del cliente.',
+          obj({ cliente: str('Nombre del cliente (o parte).') }),
+        ),
+        permissions: [PERMISSIONS.receivables.authorize],
+        prepare: (i) => this.prepareDebtNotice(s(i.cliente)),
+        run: (i) => this.sendDebtNotice(s(i.chargeId)),
+      },
+      {
+        def: tool(
+          'no_mandar_aviso_deuda',
+          'Descarta el recordatorio de deuda que esperaba autorización para un cliente (decidió no mandárselo).',
+          obj({ cliente: str('Nombre del cliente (o parte).') }),
+        ),
+        permissions: [PERMISSIONS.receivables.authorize],
+        run: (i) => this.rejectDebtNotice(s(i.cliente)),
       },
       {
         def: tool(
@@ -441,6 +473,54 @@ export class StaffTools {
       }));
     });
     return { summary: `Buscó clientes: "${text}"`, data: data.length ? data : { nota: 'No hay clientes con ese nombre.' } };
+  }
+
+  private async pendingNotices(): Promise<ToolOutcome> {
+    const list = await this.reminders.awaitingApproval();
+    return {
+      summary: 'Consultó los avisos de deuda esperando autorización',
+      data: list.length
+        ? list.map((n) => ({ cliente: n.customer, saldo: money(n.balance), de: n.label, vencio: fmtDate(new Date(`${n.dueDate}T12:00:00Z`)) }))
+        : { nota: 'No hay avisos esperando autorización.' },
+    };
+  }
+
+  /** El aviso que espera autorización para ese cliente; si no hay, la deuda con saldo que vence primero. */
+  private async debtFor(name: string) {
+    if (!name) throw new BusinessRuleError('Decime a qué cliente');
+    const q = name.toLowerCase();
+    const waiting = (await this.reminders.awaitingApproval()).filter((n) => n.customer.toLowerCase().includes(q));
+    if (waiting.length > 1) throw new BusinessRuleError(`Hay varios clientes con avisos pendientes que coinciden: ${waiting.map((w) => w.customer).join(', ')}. ¿Cuál?`);
+    if (waiting[0]) return { chargeId: waiting[0].chargeId, customer: waiting[0].customer, balance: waiting[0].balance, label: waiting[0].label, dueDate: waiting[0].dueDate, waiting: true };
+    const sum = await this.collections.summary();
+    const matches = sum.customers.filter((c) => c.balance > 0.5 && c.name.toLowerCase().includes(q));
+    if (!matches.length) throw new BusinessRuleError(`No encontré deudas de "${name}"`);
+    if (matches.length > 1) throw new BusinessRuleError(`Coinciden varios clientes con deuda: ${matches.map((m) => m.name).join(', ')}. ¿Cuál?`);
+    const st = await this.collections.statement(matches[0]!.customerId);
+    const open = st.charges.filter((c) => c.balance > 0.5).sort((a, b) => a.dueDate.localeCompare(b.dueDate))[0];
+    if (!open) throw new BusinessRuleError(`${st.name} no tiene deudas con saldo`);
+    return { chargeId: open.id, customer: st.name, balance: open.balance, label: open.description ?? 'saldo', dueDate: open.dueDate, waiting: false };
+  }
+
+  private async prepareDebtNotice(name: string) {
+    const d = await this.debtFor(name);
+    const due = fmtDate(new Date(`${d.dueDate}T12:00:00Z`));
+    return {
+      summary: `Mandarle a ${d.customer} por WhatsApp el recordatorio de ${money(d.balance)} (${d.label}, vence/venció el ${due})`,
+      input: { chargeId: d.chargeId },
+    };
+  }
+
+  private async sendDebtNotice(chargeId: string): Promise<ToolOutcome> {
+    const r = await this.reminders.approveCustomerNotice(chargeId);
+    return { summary: `Autorizó y mandó el recordatorio de deuda a ${r.customer} (${money(r.balance)})`, data: { enviado: true, cliente: r.customer } };
+  }
+
+  private async rejectDebtNotice(name: string): Promise<ToolOutcome> {
+    const d = await this.debtFor(name);
+    if (!d.waiting) throw new BusinessRuleError(`${d.customer} no tiene un aviso esperando autorización`);
+    await this.reminders.rejectCustomerNotice(d.chargeId);
+    return { summary: `Decidió no mandarle el recordatorio de deuda a ${d.customer}`, data: { descartado: true, cliente: d.customer } };
   }
 
   private async customerDebts(name: string): Promise<ToolOutcome> {

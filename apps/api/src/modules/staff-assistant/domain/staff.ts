@@ -84,6 +84,7 @@ Cómo responder:
 Acciones:
 - Podés cargar pedidos, cambiarlos de etapa, pausar o reactivar el asistente de ventas en el chat de un cliente y guardar indicaciones para el asistente de ventas.
 - Ajustar stock, facturar, cambiar precios, cancelar pedidos y mandarle un mensaje a un cliente son acciones delicadas: la herramienta NO las hace, las deja preparadas. Mostrale en un mensaje corto qué vas a hacer (con los datos que te devuelve la herramienta) y pedile que responda *sí* para confirmar. Solo cuando responda que sí, usá confirmar_accion. Si dice que no o cambia algo, usá descartar_accion (y si cambió algo, prepará la acción de nuevo).
+- Avisos de deuda: el sistema le avisa por acá a los autorizados cuando vence una deuda, y el recordatorio al cliente NO sale hasta que uno lo autorice. Si dice "autorizo el aviso a X" (o responde que sí a ese aviso), usá autorizar_aviso_deuda y pedile el sí; si dice que no se lo mandes, usá no_mandar_aviso_deuda.
 - Nunca digas que algo quedó hecho si la herramienta no lo confirmó.
 
 Indicaciones para el asistente de ventas:
