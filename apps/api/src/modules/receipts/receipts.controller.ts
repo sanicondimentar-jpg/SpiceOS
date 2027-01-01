@@ -7,9 +7,11 @@ import {
   confirmPendingReceiptSchema,
   createApiKeySchema,
   createPendingReceiptSchema,
+  updateApiKeyScopeSchema,
   type ConfirmPendingReceiptInput,
   type CreateApiKeyInput,
   type CreatePendingReceiptInput,
+  type UpdateApiKeyScopeInput,
 } from '@spiceos/contracts';
 import type { Response } from 'express';
 import { RequirePermissions } from '../../shared/auth/decorators';
@@ -51,7 +53,7 @@ export class ReceiptsController {
 
   /**
    * Deja un remito por confirmar. Lo usan las integraciones con clave de acceso (Claude);
-   * la clave solo puede llamar a este endpoint (ver AuthMiddleware).
+   * las rutas que acepta cada clave están en shared/auth/api-key-access.
    */
   @Post('pending')
   @ApiConsumes('multipart/form-data')
@@ -106,7 +108,7 @@ export class ReceiptsController {
   }
 }
 
-/** Claves de acceso para integraciones (hoy: Claude dejando remitos por confirmar). */
+/** Claves de acceso para integraciones (Claude: remitos por confirmar y, si se le permite, stock). */
 @ApiTags('Configuración')
 @ApiBearerAuth()
 @Controller('settings/api-keys')
@@ -123,6 +125,13 @@ export class ApiKeysController {
   @RequirePermissions(PERMISSIONS.admin.settings)
   create(@Body(new ZodPipe(createApiKeySchema)) body: CreateApiKeyInput) {
     return this.keys.create(body);
+  }
+
+  @Post(':id/scope')
+  @HttpCode(200)
+  @RequirePermissions(PERMISSIONS.admin.settings)
+  setScope(@Param('id', ParseUUIDPipe) id: string, @Body(new ZodPipe(updateApiKeyScopeSchema)) body: UpdateApiKeyScopeInput) {
+    return this.keys.setScope(id, body.scope);
   }
 
   @Post(':id/revoke')

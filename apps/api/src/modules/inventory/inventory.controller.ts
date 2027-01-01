@@ -7,6 +7,7 @@ import {
   assemblyPlanQuerySchema,
   breakPackSchema,
   movementsQuerySchema,
+  openablePacksQuerySchema,
   receiveStockSchema,
   stockQuerySchema,
   type AdjustStockInput,
@@ -14,6 +15,7 @@ import {
   type AssemblyPlanQuery,
   type BreakPackInput,
   type MovementsQuery,
+  type OpenablePacksQuery,
   type ReceiveStockInput,
   type StockQuery,
 } from '@spiceos/contracts';
@@ -43,6 +45,12 @@ export class InventoryController {
   @RequirePermissions(PERMISSIONS.inventory.read)
   assemblyPlan(@Query(new ZodPipe(assemblyPlanQuerySchema)) query: AssemblyPlanQuery) {
     return this.inventory.assemblyPlan(query);
+  }
+
+  @Get('openable-packs')
+  @RequirePermissions(PERMISSIONS.inventory.read)
+  openablePacks(@Query(new ZodPipe(openablePacksQuerySchema)) query: OpenablePacksQuery) {
+    return this.inventory.openablePacks(query.warehouseId);
   }
 
   @Get('stock/:variantId')

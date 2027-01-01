@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import type { ApiKeySummary, CreateApiKeyInput } from '@spiceos/contracts';
+import type { ApiKeyScope, ApiKeySummary, CreateApiKeyInput } from '@spiceos/contracts';
 import { createHash, randomBytes } from 'node:crypto';
 import { ConflictError } from '../../shared/domain/errors';
 import { RequestContextStore } from '../../shared/tenancy/request-context';
@@ -20,7 +20,7 @@ export class ApiKeysService {
         id: k.id,
         name: k.name,
         prefix: k.prefix,
-        scope: k.scope,
+        scope: k.scope as ApiKeyScope,
         createdAt: k.createdAt.toISOString(),
         lastUsedAt: k.lastUsedAt?.toISOString() ?? null,
         revokedAt: k.revokedAt?.toISOString() ?? null,
@@ -33,10 +33,21 @@ export class ApiKeysService {
     const key = `${API_KEY_PREFIX}${randomBytes(32).toString('base64url')}`;
     return this.uow.run(async (tx, scope) => {
       const row = await tx.apiKey.create({
-        data: { tenantId: ctx.tenantId, name: input.name, prefix: key.slice(0, 10), keyHash: hashApiKey(key), scope: 'receipts', createdBy: ctx.userId },
+        data: { tenantId: ctx.tenantId, name: input.name, prefix: key.slice(0, 10), keyHash: hashApiKey(key), scope: input.scope, createdBy: ctx.userId },
       });
-      scope.auditLog({ action: 'api_key.create', entityType: 'api_key', entityId: row.id, after: { name: input.name, scope: 'receipts' } });
+      scope.auditLog({ action: 'api_key.create', entityType: 'api_key', entityId: row.id, after: { name: input.name, scope: input.scope } });
       return { id: row.id, key };
+    });
+  }
+
+  /** Cambia lo que puede hacer una clave activa, sin tener que crear otra. */
+  setScope(id: string, scope: ApiKeyScope) {
+    return this.uow.run(async (tx, uow) => {
+      const key = await tx.apiKey.findFirst({ where: { id, revokedAt: null }, select: { scope: true } });
+      if (!key) throw new ConflictError('La clave no existe o está revocada');
+      await tx.apiKey.update({ where: { id }, data: { scope } });
+      uow.auditLog({ action: 'api_key.scope', entityType: 'api_key', entityId: id, before: { scope: key.scope }, after: { scope } });
+      return { id, scope };
     });
   }
 

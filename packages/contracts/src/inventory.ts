@@ -63,6 +63,20 @@ export const assemblyPlanQuerySchema = z.object({
 });
 export type AssemblyPlanQuery = z.infer<typeof assemblyPlanQuerySchema>;
 
+/** Cajas con stock que se pueden abrir, y en qué suelto entra cada una. */
+export const openablePacksQuerySchema = z.object({ warehouseId: z.string().uuid() });
+export type OpenablePacksQuery = z.infer<typeof openablePacksQuerySchema>;
+
+export interface OpenablePack {
+  variantId: string;
+  sku: string;
+  name: string;
+  /** Cajas disponibles (existente − reservado) en lotes vendibles. */
+  available: number;
+  /** Sueltos en los que puede entrar; el propio de la caja ("60-U" para la "60") va primero. */
+  into: { variantId: string; sku: string; name: string; unitsPerPack: number }[];
+}
+
 export const stockQuerySchema = z.object({
   warehouseId: z.string().uuid().optional(),
   q: z.string().optional(),
@@ -136,15 +150,25 @@ export const createPendingReceiptSchema = z.object({
 });
 export type CreatePendingReceiptInput = z.infer<typeof createPendingReceiptSchema>;
 
-/** Claves de acceso para integraciones: hoy solo pueden dejar remitos por confirmar. */
-export const createApiKeySchema = z.object({ name: z.string().trim().min(2).max(60) });
+/**
+ * Alcance de una clave de acceso:
+ * - receipts: solo deja remitos por confirmar;
+ * - inventory: además consulta y modifica el stock (ingresar, quitar, abrir cajas).
+ */
+export const API_KEY_SCOPES = ['receipts', 'inventory'] as const;
+export type ApiKeyScope = (typeof API_KEY_SCOPES)[number];
+
+export const createApiKeySchema = z.object({ name: z.string().trim().min(2).max(60), scope: z.enum(API_KEY_SCOPES).default('receipts') });
 export type CreateApiKeyInput = z.infer<typeof createApiKeySchema>;
+
+export const updateApiKeyScopeSchema = z.object({ scope: z.enum(API_KEY_SCOPES) });
+export type UpdateApiKeyScopeInput = z.infer<typeof updateApiKeyScopeSchema>;
 
 export interface ApiKeySummary {
   id: string;
   name: string;
   prefix: string;
-  scope: string;
+  scope: ApiKeyScope;
   createdAt: string;
   lastUsedAt: string | null;
   revokedAt: string | null;

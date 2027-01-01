@@ -1,7 +1,7 @@
 'use client';
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { ApiKeySummary, ConfirmPendingReceiptInput, PendingReceiptDetail, PendingReceiptSummary, ReceiptReading } from '@spiceos/contracts';
+import type { ApiKeyScope, ApiKeySummary, ConfirmPendingReceiptInput, PendingReceiptDetail, PendingReceiptSummary, ReceiptReading } from '@spiceos/contracts';
 import { api } from './api';
 
 /**
@@ -65,7 +65,15 @@ export const useApiKeys = () => useQuery({ queryKey: ['api-keys'], queryFn: () =
 export function useCreateApiKey() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (name: string) => api<{ id: string; key: string }>('/settings/api-keys', { method: 'POST', body: JSON.stringify({ name }) }),
+    mutationFn: (input: { name: string; scope: ApiKeyScope }) => api<{ id: string; key: string }>('/settings/api-keys', { method: 'POST', body: JSON.stringify(input) }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['api-keys'] }),
+  });
+}
+
+export function useSetApiKeyScope() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, scope }: { id: string; scope: ApiKeyScope }) => api<{ id: string }>(`/settings/api-keys/${id}/scope`, { method: 'POST', body: JSON.stringify({ scope }) }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['api-keys'] }),
   });
 }

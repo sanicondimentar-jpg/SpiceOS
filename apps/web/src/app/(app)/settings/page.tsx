@@ -78,7 +78,7 @@ export default function SettingsPage() {
             <KeyRound className="h-5 w-5 text-primary" />
             <div>
               <div className="font-medium">Claves de acceso</div>
-              <div className="text-sm text-muted-foreground">Para que Claude cargue remitos de compra desde el chat. Quedan por confirmar, no suman stock solos.</div>
+              <div className="text-sm text-muted-foreground">Para que Claude cargue remitos de compra por confirmar y, si se lo permitís, maneje el stock.</div>
             </div>
           </CardContent>
         </Card>
