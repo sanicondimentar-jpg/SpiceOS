@@ -35,6 +35,9 @@ export function unitsFromPack(unit: { sku: string; name: string }, pack: { sku: 
   return u.kind === p.kind && u.size === p.size ? p.units : null;
 }
 
+/** Si el suelto es el propio de la caja ("60-U" para la "60"). */
+export const isOwnUnit = (packSku: string, unitSku: string) => unitSku.toUpperCase() === `${packSku}-U`.toUpperCase();
+
 export interface PackSource {
   variantId: string;
   sku: string;

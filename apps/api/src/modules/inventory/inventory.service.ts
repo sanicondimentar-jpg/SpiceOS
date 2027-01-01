@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import type { AdjustStockInput, AssembleKitsInput, AssemblyPlanQuery, BreakPackInput, MovementsQuery, ReceiveStockInput, StockQuery } from '@spiceos/contracts';
+import type { AdjustStockInput, AssembleKitsInput, AssemblyPlanQuery, BreakPackInput, MovementsQuery, OpenablePack, ReceiveStockInput, StockQuery } from '@spiceos/contracts';
 import { PERMISSIONS } from '@spiceos/contracts';
 import { DomainEvent } from '../../shared/domain/domain-event';
 import { BusinessRuleError, NotFoundError } from '../../shared/domain/errors';
@@ -10,7 +10,7 @@ import { UnitOfWork, UowScope } from '../../shared/unit-of-work';
 import { ProductsService } from '../catalog/application/products.service';
 import { allocateFefo } from './fefo';
 import { maxAssemblable, planAssembly, type ComponentPlan } from './kit-assembly';
-import { pickPacks } from './pack-sources';
+import { isOwnUnit, pickPacks } from './pack-sources';
 import { lotCodeFor } from './lot-code';
 import { InventoryFacade } from './inventory.facade';
 
@@ -105,6 +105,10 @@ export class InventoryService {
    */
   receive(input: ReceiveStockInput, reason = 'Ingreso de mercadería', opts: { pendingReceiptId?: string } = {}) {
     const ctx = RequestContextStore.get();
+    // Una clave de acceso mueve stock, no plata: la deuda con el proveedor y los costos los confirma una persona.
+    if (ctx.actorType === 'INTEGRATION' && (input.supplierId || input.updateCost)) {
+      throw new BusinessRuleError('Con clave de acceso no se cargan compras a la cuenta del proveedor ni se cambian costos: dejá el remito por confirmar');
+    }
     return this.uow.run(async (tx, scope) => {
       await this.assertWarehouse(tx, input.warehouseId);
       if (input.supplierId && !(await tx.supplier.findFirst({ where: { id: input.supplierId }, select: { id: true } }))) {
@@ -186,14 +190,57 @@ export class InventoryService {
     });
   }
 
+  /** Cajas con stock que se pueden abrir y en qué suelto entra cada una, para dejar el inventario en sobres sueltos. */
+  openablePacks(warehouseId: string): Promise<OpenablePack[]> {
+    return this.uow.read(async (tx) => {
+      await this.assertWarehouse(tx, warehouseId);
+      const units = await tx.productVariant.findMany({
+        where: { sku: { endsWith: '-U', mode: 'insensitive' }, isActive: true, product: { deletedAt: null } },
+        select: { id: true },
+      });
+      const sources = await this.ledger.packSources(tx, warehouseId, units.map((u) => u.id));
+      const packs = new Map<string, { sku: string; available: number; into: { variantId: string; unitsPerPack: number }[] }>();
+      for (const [unitId, list] of sources) {
+        for (const s of list.filter((x) => x.available >= 1)) {
+          const pack = packs.get(s.variantId) ?? { sku: s.sku, available: Math.floor(s.available), into: [] };
+          pack.into.push({ variantId: unitId, unitsPerPack: s.perPack });
+          packs.set(s.variantId, pack);
+        }
+      }
+      const rows = await tx.productVariant.findMany({
+        where: { id: { in: [...packs.keys(), ...sources.keys()] } },
+        select: { id: true, sku: true, name: true, product: { select: { name: true } } },
+      });
+      const label = new Map(rows.map((r) => [r.id, { sku: r.sku, name: `${r.product.name} ${r.name}` }]));
+      return [...packs]
+        .map(([variantId, p]) => ({
+          variantId,
+          ...label.get(variantId)!,
+          available: p.available,
+          into: p.into
+            .map((u) => ({ ...u, ...label.get(u.variantId)! }))
+            .sort((a, b) => Number(isOwnUnit(p.sku, b.sku)) - Number(isOwnUnit(p.sku, a.sku)) || a.sku.localeCompare(b.sku)),
+        }))
+        .sort((a, b) => a.name.localeCompare(b.name, 'es') || a.sku.localeCompare(b.sku));
+    });
+  }
+
   /** Abre cajas por FEFO: cada lote de caja que sale entra como el mismo lote de la presentación suelta. */
   breakPack(input: BreakPackInput) {
+    // Una integración no elige qué sale de cada caja: tiene que coincidir con el catálogo (ver openablePacks).
+    const integration = RequestContextStore.get().actorType === 'INTEGRATION';
     return this.uow.run(async (tx, scope) => {
       await this.assertWarehouse(tx, input.warehouseId);
+      if (integration) {
+        const sources = (await this.ledger.packSources(tx, input.warehouseId, [input.toVariantId])).get(input.toVariantId) ?? [];
+        const source = sources.find((s) => s.variantId === input.fromVariantId);
+        if (!source) throw new BusinessRuleError('De esa caja no sale ese suelto según el catálogo');
+        if (source.perPack !== input.unitsPerPack) throw new BusinessRuleError(`La caja ${source.sku} trae ${source.perPack} sueltos, no ${input.unitsPerPack}`);
+      }
       const variants = await this.variantsById(tx, [input.fromVariantId, input.toVariantId]);
       const from = variants.get(input.fromVariantId)!;
       const to = variants.get(input.toVariantId)!;
-      const lots = await this.openPacks(tx, { warehouseId: input.warehouseId, from, to, packs: input.packs, unitsPerPack: input.unitsPerPack, referenceType: 'break_pack' });
+      const lots = await this.openPacks(tx, { warehouseId: input.warehouseId, from, to, packs: input.packs, unitsPerPack: input.unitsPerPack, referenceType: 'break_pack', sellableOnly: integration });
       scope.auditLog({ action: 'stock.break_pack', entityType: 'variant', entityId: from.id, after: { ...input } });
       await this.checkBelowMinimum(tx, scope, [from.id]);
       return { packs: input.packs, units: input.packs * input.unitsPerPack, lots };

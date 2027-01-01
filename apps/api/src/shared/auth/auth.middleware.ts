@@ -6,6 +6,7 @@ import type { PermissionKey } from '@spiceos/contracts';
 import { env } from '../config/env';
 import { SystemPrismaService } from '../prisma/prisma.service';
 import { RequestContext, RequestContextStore } from '../tenancy/request-context';
+import { apiKeyPermissions } from './api-key-access';
 
 interface KeycloakToken extends JWTPayload {
   email?: string;
@@ -20,8 +21,6 @@ interface CachedIdentity {
 }
 
 const CACHE_TTL_MS = 60_000;
-/** Única ruta que acepta clave de acceso (ver ReceiptsController.create). */
-const API_KEY_ROUTE = '/api/v1/receipts/pending';
 
 /**
  * Verifica el JWT de Keycloak, resuelve empresa + membresía y ejecuta el resto
@@ -71,15 +70,15 @@ export class AuthMiddleware implements NestMiddleware {
   }
 
   /**
-   * Clave de acceso de una integración (Claude): solo puede dejar remitos por confirmar.
-   * Cualquier otra ruta se rechaza acá, antes de llegar a los controladores.
+   * Clave de acceso de una integración (Claude): solo entra a las rutas de su alcance (ver api-key-access).
+   * Cualquier otra se rechaza acá, antes de llegar a los controladores.
    */
   private async useApiKey(req: Request, key: string, next: NextFunction) {
-    const path = (req.originalUrl ?? req.url).split('?')[0].replace(/\/+$/, '');
-    if (req.method !== 'POST' || path !== API_KEY_ROUTE) throw new ForbiddenException('La clave de acceso solo sirve para cargar remitos');
     const hash = createHash('sha256').update(key).digest('hex');
     const row = await this.db.apiKey.findUnique({ where: { keyHash: hash } });
     if (!row || row.revokedAt) throw new UnauthorizedException('Clave de acceso inválida o revocada');
+    const permissions = apiKeyPermissions(row.scope, req.method, req.originalUrl ?? req.url);
+    if (!permissions) throw new ForbiddenException('La clave de acceso no tiene permiso para esto');
     const company = await this.db.company.findFirst({ where: { id: row.tenantId, status: 'ACTIVE' }, select: { id: true } });
     if (!company) throw new ForbiddenException('La empresa no está activa');
     await this.db.apiKey.update({ where: { id: row.id }, data: { lastUsedAt: new Date() } });
@@ -89,7 +88,7 @@ export class AuthMiddleware implements NestMiddleware {
       actor: `apikey:${row.name}`,
       actorType: 'INTEGRATION',
       roleKey: 'integration',
-      permissions: new Set(),
+      permissions: new Set(permissions),
       branchScope: [],
       maxDiscount: 0,
       correlationId: (req.headers['x-correlation-id'] as string) ?? randomUUID(),
